@@ -331,7 +331,32 @@ tf.model_param_names("nickel")
 tf.param_template("csm")
 ```
 
-Canonical model names are `nickel`, `magnetar`, `magnetar_ni`, and `csm`.
+Canonical model names are `nickel`, `magnetar`, `magnetar_ni`, `csm`,
+`csm+ni`, and `ia_csm`. `csm_ni` is an alias for `csm+ni`.
+
+For CSM with radioactive heating, choose the ejecta profile with
+`solver_kwargs={"density_profile": "exp"}` in the forward helpers or
+`model_kwargs={"solver_kwargs": {"density_profile": "exp"}}` in the fit helpers.
+`csm+ni` defaults to `bpl` and also accepts `uniform` and `exponential`
+(`e`, `exp`, `ia`). `ia_csm` uses the same model with `exponential` selected,
+so both names give identical results with that profile and the same parameters.
+
+```python
+params = dict(M_ej=1.4, E_sn=1.2, M_ni=0.6, f_ni=0.8, M_csm=0.2,
+              R_csm_in=100, R_csm_out=10_000, kappa_ej=0.1,
+              kappa_csm=0.2, kappa_gamma=0.03, eps_fs=0.5, eps_rs=0.5)
+lc = tf.lightcurve_bol(model="csm_ni", params=params, z=0.01,
+                       solver_kwargs={"density_profile": "exponential"})
+```
+
+`f_ni` is the ejecta mass fraction enclosed by the Ni mixing radius and
+requires `M_ni <= f_ni * M_ej`. For parameters from the old staged branch,
+convert the old radius fraction to an enclosed mass fraction before reuse.
+The profile determines the default initial ejecta radius (10 solar radii for
+BPL and uniform, 0.01 for exponential). Use `solver_kwargs["nickel_R0"]` to
+override it. The CSM inner radius must exceed this radius. `delta` and `n`
+control the BPL ejecta only. The combined models use the Nickel solver for
+ejecta emission and a one-zone radiation reservoir for the swept shell and CSM.
 
 </details>
 

@@ -5,6 +5,14 @@ import numpy as np
 import numba
 from scipy.integrate import solve_ivp
 from transfit.exceptions import NonPhysicalModelError
+from .nickel import (
+    _BPL_Q_T,
+    _EXPONENTIAL_Q_E,
+    _PROFILE_Q_MIN,
+    _PROFILE_Q_MAX,
+    _finite_profile_scales,
+    _q_profile_moment,
+)
 
 try:
     from transfit.modules.interp import interp_fit
@@ -38,6 +46,11 @@ SIGMA_SB = 5.670374419e-5
 DEFAULT_R_CSM_IN_RSUN = 100.0
 DEFAULT_EJECTA_N = 10.0
 DEFAULT_EJECTA_DELTA = 0.0
+
+_LEGACY_EJECTA = 0
+_FINITE_BPL_EJECTA = 1
+_EXPONENTIAL_EJECTA = 2
+_UNIFORM_EJECTA = 3
 
 
 # -----------------------------------------------------------------------------
@@ -250,10 +263,32 @@ def _compute_csm_scales(p):
     eta_mass = p["M_csm"] / p["M_ej"]
     lambda_ = (p["n"] - 3.0) / (p["n"] - p["s"])
     t_se = eta_mass ** alpha * p["R_csm"] / v_ej_mean
-    t_in = p["R_in"] / v_max
-    y_in = t_in / t_d
     w_tr = v_tr / v_max
     rho_ej_tr = zeta * p["M_ej"] / p["R_in"] ** 3
+    ejecta_kind = _LEGACY_EJECTA
+    profile = p.get("density_profile")
+    if profile is not None:
+        ejecta_kind, w_tr = {
+            "broken_power_law": (_FINITE_BPL_EJECTA, _BPL_Q_T),
+            "exponential": (_EXPONENTIAL_EJECTA, _EXPONENTIAL_Q_E),
+            "uniform": (_UNIFORM_EJECTA, 1.0),
+        }[profile]
+        mass_moment, energy_moment = (
+            _q_profile_moment(
+                _PROFILE_Q_MIN, _PROFILE_Q_MAX, order, profile, p["delta_inner"], p["n"]
+            )
+            for order in (2, 4)
+        )
+        rho_at_contact, v_max, _ = _finite_profile_scales(
+            p["M_ej"], p["E_sn"], p["R_in"], _PROFILE_Q_MAX, mass_moment, energy_moment
+        )
+        if v_max >= C_LIGHT:
+            raise NonPhysicalModelError("The ejecta outer velocity must be below the speed of light.")
+        v_tr = w_tr * v_max
+        rho_ej_tr = rho_at_contact * w_tr**3
+
+    t_in = p["R_in"] / v_max
+    y_in = t_in / t_d
     A1 = rho_ej_tr / rho_0
 
     u0 = t_d * rho_0 * v_max ** 3 / (2.0 * p["R_in"])
@@ -283,6 +318,7 @@ def _compute_csm_scales(p):
         "t_in": t_in,
         "y_in": y_in,
         "w_tr": w_tr,
+        "ejecta_kind": ejecta_kind,
         "rho_ej_tr": rho_ej_tr,
         "A1": A1,
         "u0": u0,
@@ -300,9 +336,18 @@ def _rho_csm_of_x(x, p, scales):
 def _f_rho_ej(x, y_sh, p, scales):
     x_arr = np.asarray(x, dtype=float)
     x_break = scales["w_tr"] * y_sh
-    core = x_break ** (-3.0) * (x_arr / x_break) ** (-p["delta_inner"])
-    env = x_break ** (-3.0) * (x_arr / x_break) ** (-p["n"])
-    values = np.where(x_arr < x_break, core, env)
+    kind = scales["ejecta_kind"]
+    ratio = np.maximum(x_arr / x_break, 1.0e-300)
+    if kind == _EXPONENTIAL_EJECTA:
+        eta = np.exp(-ratio)
+    elif kind == _UNIFORM_EJECTA:
+        eta = np.ones_like(x_arr)
+    else:
+        eta = ratio ** np.where(x_arr < x_break, -p["delta_inner"], -p["n"])
+    values = x_break ** (-3.0) * eta
+    if kind != _LEGACY_EJECTA:
+        q = x_arr / y_sh
+        values = np.where((q >= _PROFILE_Q_MIN) & (q <= _PROFILE_Q_MAX), values, 0.0)
     return float(values) if np.ndim(x_arr) == 0 else values
 
 
@@ -322,15 +367,23 @@ def _shock_rhs(y_sh, state, p, scales):
 
 
 @numba.njit(cache=True)
-def _f_rho_ej_scalar_numba(x, y_sh, w_tr, n, delta_inner):
+def _f_rho_ej_scalar_numba(x, y_sh, w_tr, n, delta_inner, ejecta_kind=_LEGACY_EJECTA):
     y_eff = y_sh
     if y_eff < 1.0e-12:
         y_eff = 1.0e-12
     x_break = w_tr * y_eff
     if x_break <= 0.0:
         return 0.0
+    if ejecta_kind != _LEGACY_EJECTA:
+        q = x / y_eff
+        if q < _PROFILE_Q_MIN or q > _PROFILE_Q_MAX:
+            return 0.0
     base = x_break ** -3.0
     ratio = x / x_break
+    if ejecta_kind == _EXPONENTIAL_EJECTA:
+        return base * np.exp(-ratio)
+    if ejecta_kind == _UNIFORM_EJECTA:
+        return base
     if ratio < 1.0e-300:
         ratio = 1.0e-300
     if x < x_break:
@@ -339,7 +392,7 @@ def _f_rho_ej_scalar_numba(x, y_sh, w_tr, n, delta_inner):
 
 
 @numba.njit(cache=True)
-def _shock_rhs_x_numba(x, y_sh, z, w, s, n, delta_inner, w_tr, A1):
+def _shock_rhs_x_numba(x, y_sh, z, w, s, n, delta_inner, w_tr, A1, ejecta_kind):
     y_eff = y_sh
     if y_eff < 1.0e-12:
         y_eff = 1.0e-12
@@ -351,7 +404,7 @@ def _shock_rhs_x_numba(x, y_sh, z, w, s, n, delta_inner, w_tr, A1):
         z_eff = 1.0e-12
 
     rel_speed = x / y_eff - w
-    f_ej = _f_rho_ej_scalar_numba(x, y_eff, w_tr, n, delta_inner)
+    f_ej = _f_rho_ej_scalar_numba(x, y_eff, w_tr, n, delta_inner, ejecta_kind)
     csm_term = x ** (2.0 - s)
     ejecta_term = A1 * x * x * f_ej
 
@@ -365,8 +418,8 @@ def _shock_rhs_x_numba(x, y_sh, z, w, s, n, delta_inner, w_tr, A1):
 
 
 @numba.njit(cache=True)
-def _rk4_step_shock_x_numba(x, y, z, w, h, s, n, delta_inner, w_tr, A1):
-    k1_y, k1_z, k1_w = _shock_rhs_x_numba(x, y, z, w, s, n, delta_inner, w_tr, A1)
+def _rk4_step_shock_x_numba(x, y, z, w, h, s, n, delta_inner, w_tr, A1, ejecta_kind):
+    k1_y, k1_z, k1_w = _shock_rhs_x_numba(x, y, z, w, s, n, delta_inner, w_tr, A1, ejecta_kind)
     k2_y, k2_z, k2_w = _shock_rhs_x_numba(
         x + 0.5 * h,
         y + 0.5 * h * k1_y,
@@ -377,6 +430,7 @@ def _rk4_step_shock_x_numba(x, y, z, w, h, s, n, delta_inner, w_tr, A1):
         delta_inner,
         w_tr,
         A1,
+        ejecta_kind,
     )
     k3_y, k3_z, k3_w = _shock_rhs_x_numba(
         x + 0.5 * h,
@@ -388,6 +442,7 @@ def _rk4_step_shock_x_numba(x, y, z, w, h, s, n, delta_inner, w_tr, A1):
         delta_inner,
         w_tr,
         A1,
+        ejecta_kind,
     )
     k4_y, k4_z, k4_w = _shock_rhs_x_numba(
         x + h,
@@ -399,6 +454,7 @@ def _rk4_step_shock_x_numba(x, y, z, w, h, s, n, delta_inner, w_tr, A1):
         delta_inner,
         w_tr,
         A1,
+        ejecta_kind,
     )
 
     y_next = y + (h / 6.0) * (k1_y + 2.0 * k2_y + 2.0 * k3_y + k4_y)
@@ -428,11 +484,11 @@ def _shock_step_factor(err_norm):
 
 
 @numba.njit(cache=True)
-def _solve_shock_ode_numba_arrays(x_max, s, n, delta_inner, w_tr, A1, rk_dx, rtol, atol):
-    x0 = 0.9999
+def _solve_shock_ode_numba_arrays(
+    x_max, s, n, delta_inner, w_tr, A1, rk_dx, rtol, atol, ejecta_kind, initial_state
+):
+    x0, z0, w0 = initial_state
     y0 = 1.0
-    z0 = 1.0e-3
-    w0 = 0.999
 
     base_steps = int(np.ceil((x_max - x0) / rk_dx))
     if base_steps < 1:
@@ -474,11 +530,11 @@ def _solve_shock_ode_numba_arrays(x_max, s, n, delta_inner, w_tr, A1, rk_dx, rto
             break
 
         y_full, z_full, w_full = _rk4_step_shock_x_numba(
-            x, y, z, w, h, s, n, delta_inner, w_tr, A1
+            x, y, z, w, h, s, n, delta_inner, w_tr, A1, ejecta_kind
         )
         half_h = 0.5 * h
         y_mid, z_mid, w_mid = _rk4_step_shock_x_numba(
-            x, y, z, w, half_h, s, n, delta_inner, w_tr, A1
+            x, y, z, w, half_h, s, n, delta_inner, w_tr, A1, ejecta_kind
         )
         y_half, z_half, w_half = _rk4_step_shock_x_numba(
             x + half_h,
@@ -491,6 +547,7 @@ def _solve_shock_ode_numba_arrays(x_max, s, n, delta_inner, w_tr, A1, rk_dx, rto
             delta_inner,
             w_tr,
             A1,
+            ejecta_kind,
         )
 
         err_norm = _shock_step_error_norm(
@@ -537,6 +594,17 @@ def _solve_shock_ode_numba_arrays(x_max, s, n, delta_inner, w_tr, A1, rk_dx, rto
     return status, used + 1, x_values, y_values, z_values, w_values
 
 
+def _shock_initial_state(p, scales):
+    if scales["ejecta_kind"] == _LEGACY_EJECTA:
+        return 0.9999, 1.0e-3, 0.999
+
+    # At first contact, solve ram pressure balance with the selected edge density.
+    rho_ej = scales["rho_ej_tr"] * _f_rho_ej(1.0, 1.0, p, scales)
+    sqrt_ej = np.sqrt(rho_ej)
+    sqrt_csm = np.sqrt(scales["rho_0"])
+    return 1.0, 1.0e-3, float(sqrt_ej / (sqrt_ej + sqrt_csm))
+
+
 def _solve_shock_ode_numba(p):
     scales = _compute_csm_scales(p)
     status, n_used, x_values, y_values, z_values, w_values = _solve_shock_ode_numba_arrays(
@@ -549,6 +617,8 @@ def _solve_shock_ode_numba(p):
         float(p["shock_rk_dx"]),
         float(p["rtol_ode"]),
         float(p["atol_ode"]),
+        scales["ejecta_kind"],
+        _shock_initial_state(p, scales),
     )
     if status < 0 or n_used < 2:
         raise RuntimeError("Numba shock ODE failed before reaching x_sh = R_csm / R_in.")
@@ -593,7 +663,7 @@ def _solve_shock_ode_scipy(p):
     event_xmax.terminal = True
     event_xmax.direction = 1.0
 
-    initial_state = np.array([0.9999, 1.0e-3, 0.999], dtype=float)
+    initial_state = _shock_initial_state(p, scales)
     sol = solve_ivp(
         rhs,
         (1.0, 1.0e5),

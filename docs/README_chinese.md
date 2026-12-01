@@ -321,7 +321,26 @@ tf.model_param_names("nickel")
 tf.param_template("csm")
 ```
 
-规范模型名包括 `nickel`、`magnetar`、`magnetar_ni` 和 `csm`。
+规范模型名包括 `nickel`、`magnetar`、`magnetar_ni`、`csm`、`csm+ni` 和 `ia_csm`。
+`csm_ni` 是 `csm+ni` 的别名。`csm+ni` 默认使用折断幂律 `bpl`，也支持均匀剖面
+`uniform` 和指数剖面 `exponential`（简写 `e`、`exp` 或 `ia`）。
+同一组参数下，`csm_ni` 选指数剖面与 `ia_csm` 的结果完全相同。
+
+```python
+params = dict(M_ej=1.4, E_sn=1.2, M_ni=0.6, f_ni=0.8, M_csm=0.2,
+              R_csm_in=100, R_csm_out=10_000, kappa_ej=0.1,
+              kappa_csm=0.2, kappa_gamma=0.03, eps_fs=0.5, eps_rs=0.5)
+lc = tf.lightcurve_bol(model="csm_ni", params=params, z=0.01,
+                       solver_kwargs={"density_profile": "exponential"})
+```
+
+拟合时通过 `model_kwargs={"solver_kwargs": {"density_profile": "exponential"}}`
+指定剖面。`f_ni` 表示镍混合区内的抛射物质量比例，须满足 `M_ni <= f_ni * M_ej`。
+复用旧实验分支的参数时，需把原先的混合半径比例换算成包围质量比例。
+均匀和折断幂律剖面的默认初始抛射物半径为 10 个太阳半径，指数剖面为 0.01 个太阳半径。
+可用 `solver_kwargs["nickel_R0"]` 覆盖，且 CSM 内半径须大于该值。
+`delta` 和 `n` 只控制折断幂律抛射物结构。组合模型调用纯镍求解器计算抛射物辐射，
+并用单区辐射储库处理薄壳和 CSM 的输运。
 
 </details>
 

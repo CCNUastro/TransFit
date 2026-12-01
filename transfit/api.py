@@ -30,7 +30,15 @@ from .modules.photometry import (
     validate_observation_mode,
 )
 from .modules.sed import BlackbodySED, sed_to_dict
-from .model_registry import canonical_model_name, forward_param_defaults
+from .model_registry import (
+    CANONICAL_IA_CSM,
+    CSM_NI_MODELS,
+    MASS_COORDINATE_NI_MODELS,
+    canonical_model_name,
+    csm_ni_density_profile,
+    forward_param_defaults,
+    normalize_density_profile as _normalize_density_profile,
+)
 from .samplers import FitResult, run_emcee, run_zeus, run_dynesty
 from .priors import MixedBoundsPrior, build_bounds
 from .priors.nuisance import LIKELIHOOD_NUISANCE_PARAM_SPECS
@@ -382,6 +390,13 @@ def _get_engine(model: str):
         _ENGINE_CACHE[m] = eng
         return eng
 
+    if m in CSM_NI_MODELS:
+        from .models.csm_ni import CSMNiModel
+        from .models.ia_csm import IaCSMModel
+        eng = IaCSMModel() if m == CANONICAL_IA_CSM else CSMNiModel()
+        _ENGINE_CACHE[m] = eng
+        return eng
+
     raise ValueError(f"Unknown model='{model}'")
 
 
@@ -450,12 +465,14 @@ _POSITIVE_PARAMS = {
     "R_csm_in",
     "R_csm_out",
     "kappa",
+    "kappa_ej",
+    "kappa_csm",
     "kappa_gamma",
     "T_floor",
     "P_ms",
     "B14",
 }
-_UNIT_INTERVAL_PARAMS = {"eps_sh", "f_ni", "f_mag"}
+_UNIT_INTERVAL_PARAMS = {"eps_sh", "eps_fs", "eps_rs", "f_ni", "f_mag"}
 
 
 def _model_values_from_vector(model: str, model_vector) -> Dict[str, float]:
@@ -505,7 +522,7 @@ def _physical_constraint_reason(
             return "n must be > s."
 
     if "delta" in values:
-        if model is not None and canonical_model_name(model, warn_legacy=False) == "nickel":
+        if model is not None and canonical_model_name(model, warn_legacy=False) in MASS_COORDINATE_NI_MODELS:
             if not (0.0 <= values["delta"] <= 1.0):
                 return "delta must be in [0, 1]."
         elif not (values["delta"] < 3.0):
@@ -517,7 +534,7 @@ def _physical_constraint_reason(
 
     if (
         model is not None
-        and canonical_model_name(model, warn_legacy=False) == "nickel"
+        and canonical_model_name(model, warn_legacy=False) in MASS_COORDINATE_NI_MODELS
         and {"M_ej", "M_ni", "f_ni"}.issubset(values)
     ):
         mixed_mass = values["f_ni"] * values["M_ej"]
@@ -633,26 +650,8 @@ def _solve_state(
 _BASE_SOLVER_KEYS = {"Nx", "Ny"}
 _NICKEL_SOLVER_KEYS = {"density_profile"}
 _CSM_SOLVER_KEYS = {"photosphere_mode", "reverse_shock"}
+_CSM_NI_SOLVER_KEYS = {"density_profile", "nickel_R0"}
 _DEFAULT_IA_R0_RSUN = 0.01
-
-
-def _normalize_density_profile(value: Any) -> str:
-    profile = str(value).strip().lower().replace("-", "_").replace(" ", "_")
-    aliases = {
-        "uniform": "uniform",
-        "bpl": "broken_power_law",
-        "broken_power_law": "broken_power_law",
-        "exp": "exponential",
-        "exponential": "exponential",
-        "ia": "exponential",
-    }
-    if profile not in aliases:
-        raise ValueError(
-            "solver_kwargs['density_profile'] must be one of "
-            "'uniform', 'bpl'/'broken_power_law', or "
-            "'exp'/'exponential'/'ia'."
-        )
-    return aliases[profile]
 
 
 def _resolve_solver_kwargs(
@@ -670,6 +669,8 @@ def _resolve_solver_kwargs(
         allowed.update(_NICKEL_SOLVER_KEYS)
     elif model_canonical == "csm":
         allowed.update(_CSM_SOLVER_KEYS)
+    elif model_canonical in CSM_NI_MODELS:
+        allowed.update(_CSM_NI_SOLVER_KEYS)
 
     unknown = sorted(set(opts) - allowed)
     if unknown:
@@ -705,6 +706,13 @@ def _resolve_solver_kwargs(
                     "solver_kwargs['reverse_shock'] must be a boolean."
                 )
             out["reverse_shock"] = bool(reverse_shock)
+    elif model_canonical in CSM_NI_MODELS:
+        out["density_profile"] = csm_ni_density_profile(model_canonical, opts.get("density_profile"))
+        if "nickel_R0" in opts:
+            radius = float(opts["nickel_R0"])
+            if not np.isfinite(radius) or radius <= 0.0:
+                raise ValueError("solver_kwargs['nickel_R0'] must be positive and finite.")
+            out["nickel_R0"] = radius
 
     return out
 
@@ -1261,6 +1269,7 @@ _DEFAULT_FIXED_MODEL_PARAMS = {
     "csm": {"n": 10.0, "delta": 0.0},
     "magnetar": {"f_mag": 0.2},
     "magnetar_ni": {"f_mag": 0.2},
+    **{model: {"n": 10.0, "delta": 0.0, "eps_rs": 0.0} for model in CSM_NI_MODELS},
 }
 
 
@@ -1357,6 +1366,21 @@ def _validate_fixed_physical_constraints(
         raise ValueError(f"Fixed physical constraints are invalid: {reason}")
 
 
+def _validate_csm_ni_fit_bounds(model, names, bounds, fixed):
+    if canonical_model_name(model, warn_legacy=False) not in CSM_NI_MODELS:
+        return
+
+    endpoints = dict(zip(names, bounds))
+    most_mass = fixed.get("M_ej", endpoints["M_ej"][1])
+    least_nickel = fixed.get("M_ni", endpoints["M_ni"][0])
+    most_mixing = fixed.get("f_ni", endpoints["f_ni"][1])
+    reason = _physical_constraint_reason(
+        {"M_ej": most_mass, "M_ni": least_nickel, "f_ni": most_mixing}, model=model
+    )
+    if reason is not None:
+        raise ValueError(f"No physical nickel mixing within the fitting bounds. {reason}")
+
+
 def _validate_sampling_bounds_physical_constraints(names: Sequence[str], bounds: np.ndarray, *, model: Optional[str] = None) -> None:
     b = np.asarray(bounds, float)
     for name, (lo, hi) in zip([str(n) for n in names], b):
@@ -1367,7 +1391,7 @@ def _validate_sampling_bounds_physical_constraints(names: Sequence[str], bounds:
         if name in _UNIT_INTERVAL_PARAMS and (lo < 0.0 or hi > 1.0):
             raise ValueError(f"Prior bounds for '{name}' must stay within [0, 1].")
         if name == "delta":
-            if model is not None and canonical_model_name(model, warn_legacy=False) == "nickel":
+            if model is not None and canonical_model_name(model, warn_legacy=False) in MASS_COORDINATE_NI_MODELS:
                 if lo < 0.0 or hi > 1.0:
                     raise ValueError("Prior bounds for 'delta' must stay within [0, 1].")
             elif hi >= 3.0:
@@ -1973,7 +1997,7 @@ def _split_fit_model_kwargs(
     for key in ("Nx", "Ny"):
         if key in mk:
             solver_kwargs[key] = mk.pop(key)
-    if solver_kwargs:
+    if solver_kwargs or canonical_model_name(model, warn_legacy=False) in CSM_NI_MODELS:
         mk["solver_kwargs"] = _resolve_solver_kwargs(solver_kwargs, model=model)
 
     return mk, fill
@@ -1986,12 +2010,13 @@ def _validate_density_structure_fit_configuration(
     fixed: Optional[Dict[str, float]],
     model_kwargs: Dict[str, Any],
 ) -> None:
-    if canonical_model_name(model, warn_legacy=False) != "nickel":
+    canonical = canonical_model_name(model, warn_legacy=False)
+    if canonical not in MASS_COORDINATE_NI_MODELS:
         return
 
     solver_kwargs = dict((model_kwargs or {}).get("solver_kwargs", {}) or {})
     density_profile = str(solver_kwargs.get("density_profile", "uniform"))
-    if density_profile == "exponential" and "R_0" in dict(priors or {}):
+    if canonical == "nickel" and density_profile == "exponential" and "R_0" in dict(priors or {}):
         raise ValueError(
             "Nickel Ia/exponential density fixes R_0 instead of sampling it; "
             "remove R_0 from priors and optionally override it through fixed."
@@ -2233,6 +2258,7 @@ def fit_multiband(
     _validate_sampling_bounds_physical_constraints(names_all, bounds_all, model=model)
     names_samp, bounds_samp, fixed = _split_sampling(names_all, bounds_all, fixed=fixed_model)
     _validate_fixed_physical_constraints(fixed, model=model)
+    _validate_csm_ni_fit_bounds(model, names_all, bounds_all, fixed)
     model_kwargs_pred, tmax_meta = _resolve_fit_t_max_days(
         model_kwargs_pred,
         t_obs=t_obs,
@@ -2249,7 +2275,7 @@ def fit_multiband(
     )
     fixed = _add_fixed_likelihood_nuisance(fixed, nuisance_cfgs)
     prior = MixedBoundsPrior(bounds=bounds_samp, param_names=names_samp, log_flags=log_flags_samp,
-                             inclusive_names=("delta",) if canonical_model_name(model, warn_legacy=False) == "nickel" else ())
+                             inclusive_names=("delta",) if canonical_model_name(model, warn_legacy=False) in MASS_COORDINATE_NI_MODELS else ())
 
     # ---- band check (case-sensitive) ----
     if ctx.filters is None:
@@ -2450,6 +2476,7 @@ def fit_bol(
 
     names_samp, bounds_samp, fixed = _split_sampling(names_all, bounds_all, fixed=fixed_model)
     _validate_fixed_physical_constraints(fixed, model=model)
+    _validate_csm_ni_fit_bounds(model, names_all, bounds_all, fixed)
     model_kwargs_pred, tmax_meta = _resolve_fit_t_max_days(
         model_kwargs_pred,
         t_obs=t_obs,
@@ -2466,7 +2493,7 @@ def fit_bol(
     )
     fixed = _add_fixed_likelihood_nuisance(fixed, nuisance_cfgs)
     prior = MixedBoundsPrior(bounds=bounds_samp, param_names=names_samp, log_flags=log_flags_samp,
-                             inclusive_names=("delta",) if canonical_model_name(model, warn_legacy=False) == "nickel" else ())
+                             inclusive_names=("delta",) if canonical_model_name(model, warn_legacy=False) in MASS_COORDINATE_NI_MODELS else ())
 
     predictor = _BolometricPredictor(
         model=model,
