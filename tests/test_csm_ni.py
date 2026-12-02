@@ -4,7 +4,7 @@ from scipy.integrate import quad
 
 import transfit as tf
 import transfit.api as api
-from transfit.constants import DAY, M_SUN, PI, R_SUN
+from transfit.constants import DAY, M_SUN, PI, R_SUN, SIGMA_SB
 from transfit.models.csm import _compute_csm_scales, _f_rho_ej
 from transfit.models.csm_ni import CSMNiModel
 from transfit.models.ia_csm import IaCSMModel
@@ -71,6 +71,27 @@ def test_ia_alias_matches_exponential_bolometric_and_multiband(alias):
     np.testing.assert_array_equal(ia_mag, exp_mag)
     with pytest.raises(ValueError, match="ia_csm requires"):
         tf.lightcurve_bol(model="ia_csm", **base, solver_kwargs={"density_profile": "bpl"})
+
+
+def test_combined_model_uses_outer_radius_for_blackbody_until_temperature_floor():
+    state = IaCSMModel().calculate_light_curve(
+        THETA, **OPTIONS, t_max_days=100., return_full=True,
+    )
+    luminosity = state["L_bol"]
+    outer_radius = state["R_out"]
+    floor = THETA[-1]
+    outer_temperature = (luminosity / (4. * PI * SIGMA_SB * outer_radius**2))**0.25
+    hot = outer_temperature > floor
+    cold = outer_temperature < floor
+    assert np.any(hot) and np.any(cold)
+    np.testing.assert_allclose(state["R_ph"][hot], outer_radius[hot])
+    np.testing.assert_allclose(state["T_eff"][hot], outer_temperature[hot])
+    np.testing.assert_array_equal(state["T_eff"][cold], floor)
+    assert np.all(state["R_ph"][cold] < outer_radius[cold])
+    np.testing.assert_allclose(
+        4. * PI * SIGMA_SB * state["R_ph"]**2 * state["T_eff"]**4, luminosity,
+        rtol=1.e-12, atol=0.,
+    )
 
 
 def test_public_fit_enforces_main_branch_nickel_mass_coordinate(monkeypatch):

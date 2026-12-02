@@ -27,9 +27,10 @@ observer frame at the API boundary.
 
 ## Model Names and Parameters
 
-Accepted canonical model names are `nickel`, `magnetar`, `magnetar_ni`, and
-`csm`. Some aliases are accepted for backward compatibility, but new scripts
-should use the canonical names.
+Accepted canonical model names are `nickel`, `magnetar`, `magnetar_ni`, `csm`,
+`csm+ni`, and `ia_csm`. The name `csm_ni` is an alias for `csm+ni`. You can
+inspect their parameters with `model_param_names(model)`. See the
+[README example](../README.md) for the combined CSM and radioactive models.
 
 ### `nickel`
 
@@ -485,10 +486,12 @@ For the `nickel` model, `solver_kwargs` additionally accepts:
 |---|---|---|
 | `density_profile` | `"uniform"` | Density structure: `"uniform"`, `"bpl"`/`"broken_power_law"`, or `"exp"`/`"exponential"`/`"ia"`. |
 
+All profiles multiply the combined Ni and Co decay power by the same global
+gamma deposition fraction before thermal diffusion, following the approximation
+in [Wheeler et al. (2015), equations 6–7](https://arxiv.org/html/1411.5975#S2.E6).
+
 Uniform density uses the historical fixed outer diffusion boundary and reports
-its outer flux as `Lbol`, with `Ldirect=0`. It preserves full trapping for the
-Ni term and applies gamma leakage only to the Co term. For BPL and
-Ia/exponential, the
+its outer flux as `Lbol`, with `Ldirect=0`. For BPL and Ia/exponential, the
 transport boundary satisfies
 
 ```text

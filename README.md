@@ -357,6 +357,9 @@ BPL and uniform, 0.01 for exponential). Use `solver_kwargs["nickel_R0"]` to
 override it. The CSM inner radius must exceed this radius. `delta` and `n`
 control the BPL ejecta only. The combined models use the Nickel solver for
 ejecta emission and a one-zone radiation reservoir for the swept shell and CSM.
+For multiband predictions, the default blackbody uses the CSM outer radius
+and the total bolometric luminosity to set the temperature. At `T_floor`,
+the effective emitting radius decreases to preserve that luminosity.
 
 </details>
 

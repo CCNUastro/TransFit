@@ -24,8 +24,9 @@ rest-frame time 中求解，并在 API 边界转换回 observer frame。
 
 ## 模型名和参数
 
-规范模型名包括 `nickel`、`magnetar`、`magnetar_ni` 和 `csm`。为了兼容旧脚本，
-部分别名仍可使用，但新代码建议使用规范模型名。
+规范模型名包括 `nickel`、`magnetar`、`magnetar_ni`、`csm`、`csm+ni` 和
+`ia_csm`。`csm_ni` 是 `csm+ni` 的别名。可以用 `model_param_names(model)` 查看参数，
+组合模型用法见[中文 README 算例](README_chinese.md)。
 
 ### `nickel`
 
@@ -458,9 +459,11 @@ Uniform 保留历史线性节点 `t_i=t_max*i/Ny`；BPL 与 Ia/exponential 使�
 |---|---|---|
 | `density_profile` | `"uniform"` | 密度结构：`"uniform"`、`"bpl"`/`"broken_power_law"` 或 `"exp"`/`"exponential"`/`"ia"`。 |
 
+所有剖面都在热扩散前将 Ni 和 Co 的总衰变功率乘以同一个全局 γ 射线沉积率。
+[Wheeler 等（2015），式 6–7](https://arxiv.org/html/1411.5975#S2.E6)
+
 Uniform 使用历史固定外扩散边界，以外边界通量作为 `Lbol`，并令
-`Ldirect=0`；Ni 项完全俘获，仅 Co 项施加 gamma leakage。BPL 与
-Ia/exponential 的输运边界满足
+`Ldirect=0`。BPL 与 Ia/exponential 的输运边界满足
 
 ```text
 tau(q_ph -> 1) = 2/3。
