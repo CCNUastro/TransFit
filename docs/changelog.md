@@ -6,6 +6,57 @@
 
 ## v0.3
 
+### CSM interaction with radioactive heating
+
+- `csm+ni` (alias `csm_ni`) combines radioactive ejecta emission with forward- and
+  reverse-shock heating in a one-zone radiation reservoir for the swept shell
+  and CSM. Reverse-shock heating defaults to `eps_rs=0`.
+- `csm+ni` defaults to broken-power-law ejecta (`bpl`) and also accepts `uniform`
+  and `exponential`. `ia_csm` selects the same model with exponential ejecta.
+  `f_ni` is the ejecta mass fraction inside the Ni mixing radius and must satisfy
+  `M_ni <= f_ni * M_ej`.
+- Before thermal diffusion, one global γ-ray deposition factor
+  $1-\exp[-(t_0/t)^2]$ multiplies the combined Ni and Co decay power. The model
+  derives $t_0$ from `kappa_gamma` and the ejecta profile. [Wheeler et al. (2015), equations 6–7](https://arxiv.org/html/1411.5975#S2.E6)
+- Multiband predictions use the total bolometric luminosity and CSM outer
+  radius to set the blackbody temperature. Once `T_floor` is reached, the
+  effective emitting radius decreases to preserve the bolometric luminosity.
+
+#### Forward light curves and fitting
+
+```python
+import transfit as tf
+
+params = dict(
+    M_ej=1.4, E_sn=1.2, M_ni=0.6, f_ni=0.8, M_csm=0.2,
+    R_csm_in=100, R_csm_out=10_000, kappa_ej=0.1,
+    kappa_csm=0.2, kappa_gamma=0.03, s=2, eps_fs=0.5, eps_rs=0.5,
+    T_floor=5000,
+)
+filters = {"B": "johnson_cousins.B", "r": "sdss.r"}
+solver_kwargs = {"density_profile": "exponential"}
+
+bol = tf.lightcurve_bol(model="csm+ni", params=params, z=0.01,
+                        solver_kwargs=solver_kwargs)
+bands = tf.lightcurve_multiband(model="ia_csm", params=params, z=0.01,
+                                filters=filters, bands=["B", "r"])
+```
+
+For fitting, pass the profile through `model_kwargs={"solver_kwargs": solver_kwargs}`.
+With observations in a `tf.MultiBandData` object, the following example fits
+`M_ni` and fixes the other physical inputs to the values above.
+
+```python
+def fit_nickel_mass(data):
+    fixed = {key: value for key, value in params.items() if key != "M_ni"}
+    fixed["t_shift"] = 0.0
+    return tf.fit_multiband(
+        model="csm+ni", data=data, z=0.01, filters=filters,
+        priors={"M_ni": (0.1, 0.9)}, fixed=fixed,
+        model_kwargs={"solver_kwargs": solver_kwargs},
+    )
+```
+
 ### Upper limits in multi-band fitting
 
 - `MultiBandData` now accepts row-aligned `is_upper_limit` and

@@ -6,6 +6,53 @@
 
 ## v0.3
 
+### CSM 相互作用与放射性加热组合模型
+
+- `csm+ni`（别名 `csm_ni`）将抛射物的放射性出射光度与正、反向激波的加热功率
+  一起送入扫掠壳和 CSM 的单区辐射储库。反向激波加热默认取 `eps_rs=0`。
+- `csm+ni` 默认使用折断幂律抛射物剖面（`bpl`），也可选择 `uniform` 或
+  `exponential`。`ia_csm` 使用同一个模型的指数剖面。`f_ni` 表示 Ni 混合半径以内的
+  抛射物质量比例，须满足 `M_ni <= f_ni * M_ej`。
+- 热扩散前，Ni 和 Co 的总衰变功率共乘一个全局 γ 射线沉积率
+  $1-\exp[-(t_0/t)^2]$。模型用 `kappa_gamma` 和抛射物剖面计算 $t_0$。
+  [Wheeler 等（2015），式 6–7](https://arxiv.org/html/1411.5975#S2.E6)
+- 多波段用总光度和 CSM 外边界半径计算黑体温度。达到 `T_floor` 后，模型缩小有效
+  发射半径以保持总光度。
+
+#### 正向光变与拟合
+
+```python
+import transfit as tf
+
+params = dict(
+    M_ej=1.4, E_sn=1.2, M_ni=0.6, f_ni=0.8, M_csm=0.2,
+    R_csm_in=100, R_csm_out=10_000, kappa_ej=0.1,
+    kappa_csm=0.2, kappa_gamma=0.03, s=2, eps_fs=0.5, eps_rs=0.5,
+    T_floor=5000,
+)
+filters = {"B": "johnson_cousins.B", "r": "sdss.r"}
+solver_kwargs = {"density_profile": "exponential"}
+
+bol = tf.lightcurve_bol(model="csm+ni", params=params, z=0.01,
+                        solver_kwargs=solver_kwargs)
+bands = tf.lightcurve_multiband(model="ia_csm", params=params, z=0.01,
+                                filters=filters, bands=["B", "r"])
+```
+
+拟合时通过 `model_kwargs={"solver_kwargs": solver_kwargs}` 指定剖面。
+将观测数据放入 `tf.MultiBandData` 后，下面的例子只拟合 `M_ni`，其余物理参数固定为上面的数值。
+
+```python
+def fit_nickel_mass(data):
+    fixed = {key: value for key, value in params.items() if key != "M_ni"}
+    fixed["t_shift"] = 0.0
+    return tf.fit_multiband(
+        model="csm+ni", data=data, z=0.01, filters=filters,
+        priors={"M_ni": (0.1, 0.9)}, fixed=fixed,
+        model_kwargs={"solver_kwargs": solver_kwargs},
+    )
+```
+
 ### 多波段拟合支持 upper limit
 
 - `MultiBandData` 新增逐行对应的 `is_upper_limit` 和
