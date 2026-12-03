@@ -138,6 +138,7 @@ def test_csm_cooling_loop_applies_exact_homologous_pdv_integrating_factor():
     coeff_right = np.array([0.9, 1.1, 1.3], dtype=float)
     dx = 0.25
     luminosity_factor = 2.5
+    first_midpoint = np.empty_like(initial_energy)
 
     n_times = expansion.size
     n_pts = initial_energy.size
@@ -174,6 +175,8 @@ def test_csm_cooling_loop_applies_exact_homologous_pdv_integrating_factor():
         matrix[-1, -2] = -beta_sub / dx
         matrix[-1, -1] = 1.0 + beta_sub / dx
         comoving_energy = np.linalg.solve(matrix, rhs)
+        if substep == 0:
+            expected_midpoint = comoving_energy / expansion_sub ** 4
     expected_history[1] = comoving_energy / expansion[1] ** 4
     expected_luminosity[1] = luminosity_factor * (
         comoving_energy[-2] - comoving_energy[-1]
@@ -222,12 +225,14 @@ def test_csm_cooling_loop_applies_exact_homologous_pdv_integrating_factor():
         dx,
         luminosity_factor,
         True,
+        first_midpoint,
     )
 
     np.testing.assert_allclose(history, expected_history, rtol=2.0e-13, atol=2.0e-14)
     np.testing.assert_allclose(
         luminosity, expected_luminosity, rtol=2.0e-13, atol=2.0e-14
     )
+    np.testing.assert_allclose(first_midpoint, expected_midpoint, rtol=2.0e-13, atol=2.0e-14)
 
 
 def test_csm_time_grid_remains_strict_when_transition_rounds_past_end():

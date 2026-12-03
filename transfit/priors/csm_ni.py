@@ -30,7 +30,7 @@ NICKEL_CSM_DEFAULT_BOUNDS = np.array([
     [0.0,         1.0],      # f_ni
     [0.01,       20.0],      # M_csm
     [10.0,    10000.0],      # R_csm_in
-    [100.0,  100000.0],      # R_csm_out
+    [100.0, 1_000_000.0],    # R_csm_out
     [0.01,        0.4],      # kappa_ej
     [0.01,        0.4],      # kappa_csm
     [1.0e-3,      0.2],      # kappa_gamma

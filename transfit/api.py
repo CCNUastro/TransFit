@@ -2044,7 +2044,9 @@ def _validate_density_structure_fit_configuration(
         )
 
 
-def _csm_photosphere_mode(model_kwargs: Optional[Dict[str, Any]]) -> str:
+def _csm_photosphere_mode(model: str, model_kwargs: Optional[Dict[str, Any]]) -> str:
+    if model in CSM_NI_MODELS:
+        return "tau"
     solver_kwargs = dict((model_kwargs or {}).get("solver_kwargs", {}) or {})
     return str(solver_kwargs.get("photosphere_mode", "tau")).strip().lower()
 
@@ -2055,11 +2057,17 @@ def _validate_csm_photosphere_fit_configuration(
     priors: Optional[Dict[str, Any]],
     model_kwargs: Dict[str, Any],
 ) -> None:
-    if canonical_model_name(model, warn_legacy=False) != "csm":
+    model_canonical = canonical_model_name(model, warn_legacy=False)
+    if model_canonical not in {"csm", *CSM_NI_MODELS}:
         return
-    if _csm_photosphere_mode(model_kwargs) == "tau" and "T_floor" in dict(
+    if _csm_photosphere_mode(model_canonical, model_kwargs) == "tau" and "T_floor" in dict(
         priors or {}
     ):
+        if model_canonical in CSM_NI_MODELS:
+            raise ValueError(
+                "CSM+Ni determines temperature from the photospheric radius, "
+                "so T_floor is inactive and cannot be sampled."
+            )
         raise ValueError(
             "CSM photosphere_mode='tau' determines temperature from the "
             "tau=2/3 radius, so T_floor is inactive and cannot be sampled. "
@@ -2075,9 +2083,10 @@ def _apply_multiband_csm_photosphere_defaults(
     model_kwargs: Dict[str, Any],
 ) -> Dict[str, float]:
     fixed_out = dict(fixed_model)
+    model_canonical = canonical_model_name(model, warn_legacy=False)
     if (
-        canonical_model_name(model, warn_legacy=False) == "csm"
-        and _csm_photosphere_mode(model_kwargs) == "tau"
+        model_canonical in {"csm", *CSM_NI_MODELS}
+        and _csm_photosphere_mode(model_canonical, model_kwargs) == "tau"
         and "T_floor" not in dict(priors_model or {})
         and "T_floor" not in fixed_out
     ):

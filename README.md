@@ -356,10 +356,14 @@ The profile determines the default initial ejecta radius (10 solar radii for
 BPL and uniform, 0.01 for exponential). Use `solver_kwargs["nickel_R0"]` to
 override it. The CSM inner radius must exceed this radius. `delta` and `n`
 control the BPL ejecta only. The combined models use the Nickel solver for
-ejecta emission and a one-zone radiation reservoir for the swept shell and CSM.
-For multiband predictions, the default blackbody uses the CSM outer radius
-and the total bolometric luminosity to set the temperature. At `T_floor`,
-the effective emitting radius decreases to preserve that luminosity.
+ejecta emission and the pure CSM solver for radial diffusion and cooling. During
+interaction, the emergent Ni luminosity enters the grid at the forward-shock
+deposition position. At forward-shock exit, the full radiation energy-density
+profile initializes the expanding CSM cooling calculation. After exit, the
+bolometric luminosity is the sum of the CSM cooling luminosity and the Ni
+luminosity. The multiband blackbody uses this total and the CSM photospheric
+radius, which follows the forward shock once it reaches the photosphere and
+expands with the outer boundary after shock exit.
 
 </details>
 

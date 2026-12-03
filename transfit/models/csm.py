@@ -1002,6 +1002,9 @@ def _precompute_sources_numba(
     v_max,
     shock_kernel_cells,
     kernel_width_x,
+    eps_rs,
+    ejecta_kind,
+    nickel_power,
 ):
     """Build the complete shock source history without Python time loops."""
     n_times = x_sh.size
@@ -1038,10 +1041,10 @@ def _precompute_sources_numba(
             ejecta_speed = x_value / y_value
             relative_speed = max(ejecta_speed - w_value, 0.0)
             ejecta_density = _f_rho_ej_scalar_numba(
-                x_value, y_value, w_tr, n, delta_inner
+                x_value, y_value, w_tr, n, delta_inner, ejecta_kind,
             )
             reverse_amplitude = (
-                eps_sh * A1 * ejecta_density * relative_speed ** 3
+                eps_rs * A1 * ejecta_density * relative_speed ** 3
             )
         amplitude = forward_amplitude + reverse_amplitude
         A_sh[i] = amplitude
@@ -1053,6 +1056,9 @@ def _precompute_sources_numba(
         L_forward_shock_raw[i] = dimensional_factor * forward_amplitude
         L_reverse_shock_raw[i] = dimensional_factor * reverse_amplitude
         L_sh_heat_raw[i] = dimensional_factor * amplitude
+        if nickel_power is not None:
+            # Convert ejecta luminosity to amplitude for the same deposition kernel.
+            amplitude += nickel_power[i] / dimensional_factor
         if amplitude == 0.0:
             continue
 
@@ -1146,6 +1152,8 @@ def _precompute_sources(
     x_sh,
     w_sh,
     source_x=None,
+    *,
+    nickel_power=None,
 ):
     n_times = np.asarray(y_grid).size
     if not (
@@ -1189,6 +1197,9 @@ def _precompute_sources(
         float(scales["v_max"]),
         int(p["shock_kernel_cells"]),
         float(kernel_width_x),
+        float(p.get("eps_rs", p["eps_sh"])),
+        int(scales.get("ejecta_kind", _LEGACY_EJECTA)),
+        nickel_power,
     )
 
     return {
@@ -1207,6 +1218,16 @@ def _precompute_sources(
 # -----------------------------------------------------------------------------
 # Crank--Nicolson diffusion loop (Numba JIT)
 # -----------------------------------------------------------------------------
+
+def _diffusion_stencil(x_grid, dx, x_max, s):
+    """Return the inward and outward face coefficients on the CSM grid."""
+    x_inner = x_grid[1:-1]
+    denominator = (1.0 / x_max) ** 2 * x_inner ** 2 * dx ** 2
+    return (
+        (x_inner - 0.5 * dx) ** (2.0 + s) / denominator,
+        (x_inner + 0.5 * dx) ** (2.0 + s) / denominator,
+    )
+
 
 @numba.njit(fastmath=True, cache=True)
 def thomas_algorithm(a, b, c_up, d, c_prime, d_prime, x_out):
@@ -1326,6 +1347,7 @@ def _fast_cooling_pde_loop(
     dx,
     Lfac,
     store_history,
+    first_midpoint=None,
 ):
     """Solve post-CSM diffusion with the homologous PdV loss integrated exactly.
 
@@ -1345,6 +1367,9 @@ def _fast_cooling_pde_loop(
     start damps the source-switch discontinuity before standard CN stepping.
     Stored histories are converted back to ``e``; dimensional energy density
     is ``u0*e``.
+
+    ``first_midpoint`` can record the e profile after the first Rannacher half
+    step for discrete energy accounting.
     """
     n_times = expansion_vals.size
     n_pts = initial_energy.size
@@ -1405,10 +1430,11 @@ def _fast_cooling_pde_loop(
                 b_diag[idx] = 1.0 - lower - upper
                 c_up[idx] = upper
                 rhs[idx] = u_now[idx]
-
             a[n_pts - 1] = -beta_sub / dx
             b_diag[n_pts - 1] = 1.0 + beta_sub / dx
             thomas_algorithm(a, b_diag, c_up, rhs, c_prime, d_prime, u_next)
+            if substep == 0 and first_midpoint is not None:
+                first_midpoint[:] = u_next / expansion_sub ** 4
             u_now, u_next = u_next, u_now
 
         L_bol[1] = Lfac * (u_now[n_pts - 2] - u_now[n_pts - 1])
@@ -1445,7 +1471,6 @@ def _fast_cooling_pde_loop(
                 + coeff_right * u_now[idx + 1]
             )
             rhs[idx] = u_now[idx] + half_dy * diffusion_old
-
         a[n_pts - 1] = -beta / dx
         b_diag[n_pts - 1] = 1.0 + beta / dx
 
@@ -1479,8 +1504,8 @@ def _compose_radiative_phases(t_s, L_diffusion, L_sh_heat, shock):
     L_sh_heat_at_breakout = float(np.interp(t_ph, t_s, L_sh_heat_nonnegative))
     # Crossing the tau=2/3 surface changes only the emitting radius.  Shock
     # heating remains in the interaction equation until the forward shock
-    # exits the CSM.  The post-CSM luminosity is supplied by the separate
-    # source-free cooling equation with homologous PdV losses.
+    # exits the CSM. The post-CSM luminosity is supplied by the separate
+    # cooling equation with homologous PdV losses.
     diffusion_tail_weight = np.ones(t_s.size, dtype=float)
 
     phase_code = np.zeros(t_s.size, dtype=np.int8)
@@ -1514,7 +1539,7 @@ def _photosphere(L_bol, expansion_factor, x_sh, radiative_phase_code, p, scales)
         )
         # After the forward shock exits the CSM, the shocked shell cools while
         # expanding homologously.  Its emitting radius follows the expanding
-        # CSM outer radius; the luminosity still comes from source-free diffusion.
+        # CSM outer radius; the luminosity comes from the cooling solution.
         R_ph[cooling] = R_out[cooling]
         T_eff = (
             L_pos
@@ -1617,10 +1642,19 @@ class CSMModel:
 
     def calculate_light_curve(self, theta, Nx=140, Ny=1000, t_max_days=150.0, return_full=False, **kwargs):
         p = self._params_from_theta(theta, Nx, Ny, t_max_days, **kwargs)
+        return self._solve_light_curve(p, theta, return_full)
+
+    @staticmethod
+    def _solve_light_curve(
+        p, theta, return_full, *, nickel_luminosity=None, initial_ejecta_radius=0.0,
+    ):
         shock = _solve_shock_ode(p)
         scales = shock["scales"]
 
-        y_max = max(p["t_max_days"] * DAY / scales["t_d"], shock["y_end"])
+        # The shock equations extrapolate to zero ejecta radius at their time
+        # origin. An injected ejecta light curve starts at its finite radius.
+        time_offset = initial_ejecta_radius / scales["v_max"]
+        y_max = max((p["t_max_days"] * DAY + time_offset) / scales["t_d"], shock["y_end"])
         x_grid = np.linspace(1.0, p["x_max"], p["N_x"] + 1, dtype=float)
         y_grid = _build_y_grid(
             scales["y_in"],
@@ -1653,6 +1687,22 @@ class CSMModel:
             x_sh - shock_source_buffer_x, x_grid[0]
         )
 
+        shock_end_index = int(np.searchsorted(y_grid, shock["y_end"]))
+        if not np.isclose(
+            y_grid[shock_end_index], shock["y_end"], rtol=0.0, atol=0.0
+        ):
+            raise RuntimeError("CSM time grid does not contain the shock exit event.")
+        interaction_stop = shock_end_index + 1
+        nickel_power = None
+        nickel_injected = None
+        nickel_direct = None
+        if nickel_luminosity is not None:
+            nickel_power = nickel_luminosity(t_s - time_offset)
+            # Deposit through the exit event and release new Ni luminosity after it.
+            nickel_injected = nickel_power.copy()
+            nickel_injected[interaction_stop:] = 0.0
+            nickel_direct = nickel_power - nickel_injected
+
         sources = _precompute_sources(
             y_grid,
             x_grid,
@@ -1662,6 +1712,7 @@ class CSMModel:
             x_sh,
             w_sh,
             source_x=shock_source_x,
+            nickel_power=nickel_injected,
         )
 
         if p["photosphere_mode"] == "tau":
@@ -1692,27 +1743,16 @@ class CSMModel:
             scales["L0"] * luminosity_x ** (2.0 + p["s"]) / dx
         )
 
-        x_inner = x_grid[1:-1]
-        xi_sq = (1.0 / p["x_max"]) ** 2
-        dx_sq = dx ** 2
-        coeff_imh_base = (x_inner - 0.5 * dx) ** (2.0 + p["s"]) / (xi_sq * x_inner ** 2 * dx_sq)
-        coeff_iph_base = (x_inner + 0.5 * dx) ** (2.0 + p["s"]) / (xi_sq * x_inner ** 2 * dx_sq)
+        coeff_imh_base, coeff_iph_base = _diffusion_stencil(x_grid, dx, p["x_max"], p["s"])
         Lfac_cooling = scales["L0"] * p["x_max"] ** (2.0 + p["s"]) / dx
-
-        shock_end_index = int(np.searchsorted(y_grid, shock["y_end"]))
-        if not np.isclose(
-            y_grid[shock_end_index], shock["y_end"], rtol=0.0, atol=0.0
-        ):
-            raise RuntimeError("CSM time grid does not contain the shock exit event.")
 
         # Stage 1: interaction diffusion.  The CSM is stationary and shock
         # heating remains active through the exact outer-boundary event.
-        interaction_stop = shock_end_index + 1
         L_interaction, e_hist_interaction, e_at_exit = _fast_pde_loop(
             dy_steps[:shock_end_index],
             np.ones(interaction_stop, dtype=float),
             np.full(interaction_stop, scales["beta_int"], dtype=float),
-            sources["S_total"][:interaction_stop].astype(float),
+            sources["S_total"][:interaction_stop],
             coeff_imh_base.astype(float),
             coeff_iph_base.astype(float),
             dx,
@@ -1723,12 +1763,15 @@ class CSMModel:
         )
 
         # Stage 2: after the forward shock exits the CSM, pass the complete
-        # radiation-energy profile into a source-free homologous cooling solve.
+        # radiation-energy profile into the homologous cooling solve.
         # The exact integrating factor q=a**4 e applies the homologous PdV loss
         # without sacrificing late-time numerical accuracy.
+        first_midpoint = None
         if shock_end_index < y_grid.size - 1:
             cooling_expansion = expansion_factor[shock_end_index:].astype(float)
             cooling_beta = surface_beta[shock_end_index:].astype(float)
+            if return_full and nickel_power is not None:
+                first_midpoint = np.empty_like(e_at_exit)
             L_cooling, e_hist_cooling = _fast_cooling_pde_loop(
                 dy_steps[shock_end_index:],
                 cooling_expansion,
@@ -1739,6 +1782,7 @@ class CSMModel:
                 dx,
                 Lfac_cooling,
                 bool(return_full),
+                first_midpoint=first_midpoint,
             )
             L_bol_diffusion = np.concatenate(
                 (L_interaction, L_cooling[1:])
@@ -1778,6 +1822,8 @@ class CSMModel:
                 "cooling_law": "legacy outer-boundary diffusion",
             }
         L_bol = radiative_phases["L_bol"]
+        if nickel_direct is not None:
+            L_bol = L_bol + nickel_direct
         T_eff, R_ph, R_out = _photosphere(
             L_bol,
             expansion_factor,
@@ -1788,7 +1834,7 @@ class CSMModel:
         )
 
         out = slice(1, None)
-        t_s_out = t_s[out]
+        t_s_out = t_s[out] - time_offset
         y_grid_out = y_grid[out]
         L_bol_out = L_bol[out]
         L_bol_diffusion_out = L_bol_diffusion[out]
@@ -1811,7 +1857,7 @@ class CSMModel:
         e_hist_out = e_hist[out] if bool(return_full) else e_hist
 
         if return_full:
-            return {
+            result = {
                 "theta": tuple(theta),
                 "params": p,
                 "scales": scales,
@@ -1857,8 +1903,8 @@ class CSMModel:
                     "breakout_matching_excess"
                 ],
                 "cooling_law": radiative_phases["cooling_law"],
-                "shock_end_day": shock["t_end_days"],
-                "diffusion_boundary_crossing_day": shock["t_diff_end_days"],
+                "shock_end_day": (shock["t_end"] - time_offset) / DAY,
+                "diffusion_boundary_crossing_day": (shock["t_diff_end"] - time_offset) / DAY,
                 "radiation_outer_boundary": {
                     "type": "grey_eddington_robin",
                     "tau": scales["boundary_tau"],
@@ -1869,6 +1915,20 @@ class CSMModel:
                 "luminosity_x": luminosity_x_out,
                 "e_hist": e_hist_out,
             }
+            if nickel_power is not None:
+                result.update(
+                    L_ni_ejecta=nickel_power[out],
+                    L_ni_injected=nickel_injected[out],
+                    L_ni_direct=nickel_direct[out],
+                    e_at_exit=e_at_exit,
+                    shock_start_day=(t_s[0] - time_offset) / DAY,
+                    first_cooling_midpoint=first_midpoint,
+                    initial_time_s=t_s[0] - time_offset,
+                    initial_nickel_luminosity=nickel_injected[0],
+                    initial_shock_power=sources["L_sh_heat_raw"][0],
+                    shock_end_index=shock_end_index,
+                )
+            return result
 
         return t_s_out, L_bol_out, T_eff_out, R_ph_out
 

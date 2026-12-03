@@ -4,8 +4,9 @@ from scipy.integrate import quad
 
 import transfit as tf
 import transfit.api as api
-from transfit.constants import DAY, M_SUN, PI, R_SUN, SIGMA_SB
-from transfit.models.csm import _compute_csm_scales, _f_rho_ej
+from transfit.constants import DAY, M_SUN, PI, R_SUN
+from transfit.models import csm
+from transfit.models.csm import CSMModel, SIGMA_SB, _compute_csm_scales, _f_rho_ej
 from transfit.models.csm_ni import CSMNiModel
 from transfit.models.ia_csm import IaCSMModel
 from transfit.models.nickel import NickelModel
@@ -21,7 +22,7 @@ def test_ejecta_and_shock_use_the_same_main_branch_density(profile):
     mej, esn, mni, fni, mcsm, rin, rout, kej, kcsm, kg, s, efs, ers, tfloor = THETA
     params = dict(M_ej=mej*M_SUN, E_sn=esn*1.e51, M_csm=mcsm*M_SUN,
                   R_in=rin*R_SUN, R_csm=rout*R_SUN, x_max=rout/rin, kappa=kcsm,
-                  s=s, n=10., delta_inner=0., photosphere_mode="outer", density_profile=profile)
+                  s=s, n=10., delta_inner=0., photosphere_mode="tau", density_profile=profile)
     scales = _compute_csm_scales(params)
     v_max = scales["v_max"]
 
@@ -73,25 +74,119 @@ def test_ia_alias_matches_exponential_bolometric_and_multiband(alias):
         tf.lightcurve_bol(model="ia_csm", **base, solver_kwargs={"density_profile": "bpl"})
 
 
-def test_combined_model_uses_outer_radius_for_blackbody_until_temperature_floor():
+def test_combined_model_uses_csm_photosphere_for_blackbody():
     state = IaCSMModel().calculate_light_curve(
         THETA, **OPTIONS, t_max_days=100., return_full=True,
     )
-    luminosity = state["L_bol"]
-    outer_radius = state["R_out"]
-    floor = THETA[-1]
-    outer_temperature = (luminosity / (4. * PI * SIGMA_SB * outer_radius**2))**0.25
-    hot = outer_temperature > floor
-    cold = outer_temperature < floor
-    assert np.any(hot) and np.any(cold)
-    np.testing.assert_allclose(state["R_ph"][hot], outer_radius[hot])
-    np.testing.assert_allclose(state["T_eff"][hot], outer_temperature[hot])
-    np.testing.assert_array_equal(state["T_eff"][cold], floor)
-    assert np.all(state["R_ph"][cold] < outer_radius[cold])
+    radius = state["R_ph"]
+    diffusion = state["diffusion_phase"]
+    following = state["shock_following_phase"]
+    cooling = state["cooling_phase"]
+    assert np.any(diffusion) and np.any(following) and np.any(cooling)
+    np.testing.assert_array_equal(radius[diffusion], state["scales"]["R_diff"])
+    assert np.all(radius[diffusion] < state["R_out"][diffusion])
+    np.testing.assert_array_equal(radius[following], state["R_sh"][following])
+    np.testing.assert_array_equal(radius[cooling], state["R_out"][cooling])
     np.testing.assert_allclose(
-        4. * PI * SIGMA_SB * state["R_ph"]**2 * state["T_eff"]**4, luminosity,
+        4. * PI * SIGMA_SB * radius**2 * state["T_eff"]**4, state["L_bol"],
         rtol=1.e-12, atol=0.,
     )
+    public = tf.lightcurve_bol(
+        model="ia_csm", params=PARAMS, z=0., t_max_days=100.,
+        solver_kwargs=OPTIONS,
+    )
+    np.testing.assert_array_equal(public.Rph, radius)
+
+    photometry = dict(
+        model="ia_csm", z=.01, t_days=[5., 80.], band=["B", "r"], y_kind="mag",
+        filters={"B": "johnson_cousins.B", "r": "sdss.r"}, solver_kwargs=OPTIONS,
+    )
+    baseline = tf.predict_multiband(params=PARAMS, **photometry)
+    changed_floor = tf.predict_multiband(params={**PARAMS, "T_floor": 9000.}, **photometry)
+    np.testing.assert_array_equal(changed_floor, baseline)
+
+
+@pytest.mark.parametrize("model", ["csm+ni", "ia_csm"])
+def test_combined_model_has_no_photosphere_mode_option(model):
+    with pytest.raises(KeyError, match="photosphere_mode"):
+        tf.lightcurve_bol(
+            model=model, params=PARAMS, z=0., solver_kwargs={"photosphere_mode": "outer"},
+        )
+
+
+def test_nickel_follows_shock_deposition_then_bypasses_csm_cooling(monkeypatch):
+    original = csm._fast_cooling_pde_loop
+    original_interaction = csm._fast_pde_loop
+    cooling_runs = []
+    interaction_sources = []
+
+    def record_interaction(*args):
+        interaction_sources.append(args[3])
+        return original_interaction(*args)
+
+    def record_cooling(*args, **kwargs):
+        luminosity, history = original(*args, **kwargs)
+        cooling_runs.append((args[3], luminosity, history))
+        return luminosity, history
+
+    monkeypatch.setattr(csm, "_fast_pde_loop", record_interaction)
+    monkeypatch.setattr(csm, "_fast_cooling_pde_loop", record_cooling)
+    state = IaCSMModel().calculate_light_curve(
+        THETA, **OPTIONS, t_max_days=60., return_full=True,
+    )
+    initial_profile, cooling, history = cooling_runs[0]
+    exit_index = np.flatnonzero(state["shock_active"])[-1]
+    assert state["t_day"][exit_index] == state["shock_end_day"]
+    assert np.ptp(initial_profile) > 0.
+    np.testing.assert_array_equal(initial_profile, state["e_hist"][exit_index])
+    np.testing.assert_array_equal(initial_profile, state["e_at_exit"])
+    np.testing.assert_array_equal(history, state["e_hist"][exit_index:])
+    before_exit = slice(None, exit_index + 1)
+    after_exit = slice(exit_index + 1, None)
+    ni = state["L_ni_ejecta"]
+    np.testing.assert_array_equal(state["L_ni_injected"][before_exit], ni[before_exit])
+    np.testing.assert_array_equal(state["L_ni_direct"][after_exit], ni[after_exit])
+    assert np.all(state["L_ni_direct"][before_exit] == 0.)
+    assert np.all(state["L_ni_injected"][after_exit] == 0.)
+    assert np.all(state["L_sh_heat"][after_exit] == 0.)
+    np.testing.assert_array_equal(
+        state["E_injected"][after_exit], state["E_injected"][exit_index],
+    )
+    np.testing.assert_allclose(
+        state["L_bol"][after_exit], np.maximum(cooling[1:], 0.) + ni[after_exit], rtol=2e-14,
+    )
+    np.testing.assert_array_equal(
+        state["L_bol"][before_exit],
+        np.maximum(state["L_bol_diffusion"][before_exit], 1.e-300),
+    )
+
+    CSMModel._solve_light_curve(state["params"], THETA, False, initial_ejecta_radius=.01 * R_SUN)
+    combined_source, shock_source = interaction_sources
+    multiplier = 1. + ni[before_exit] / state["L_sh_heat"][before_exit]
+    np.testing.assert_allclose(combined_source[1:], shock_source[1:] * multiplier[:, None])
+
+    times, luminosity, temperature, radius = IaCSMModel().calculate_light_curve(
+        THETA, **OPTIONS, t_max_days=60.,
+    )
+    np.testing.assert_array_equal(times, state["t_s"])
+    np.testing.assert_allclose(luminosity, state["L_bol"], rtol=2e-14, atol=0.)
+    np.testing.assert_allclose(temperature, state["T_eff"], rtol=2e-14, atol=0.)
+    np.testing.assert_array_equal(radius, state["R_ph"])
+
+
+def test_combined_model_matches_pure_csm_with_matched_inputs_and_zero_nickel():
+    theta = (*THETA[:2], 0., *THETA[3:])
+    combined = IaCSMModel().calculate_light_curve(
+        theta, **OPTIONS, t_max_days=60., return_full=True,
+    )
+    params = combined["params"]
+    # Match the CSM profile, dynamics, and time origin before comparing the
+    # zero-input limit with the unforced pure CSM transport path.
+    pure = CSMModel()._solve_light_curve(params, theta, True, initial_ejecta_radius=.01 * R_SUN)
+    assert np.all(combined["L_ni_ejecta"] == 0.)
+    for field in ("t_s", "e_hist", "shock_source_x", "luminosity_x", "T_eff", "R_ph", "R_out"):
+        np.testing.assert_array_equal(combined[field], pure[field])
+    np.testing.assert_array_equal(combined["L_bol"], np.maximum(pure["L_bol"], 1.e-300))
 
 
 def test_public_fit_enforces_main_branch_nickel_mass_coordinate(monkeypatch):
