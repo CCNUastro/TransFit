@@ -25,6 +25,7 @@ from transfit.constants import (
 from transfit.models.nickel import (
     _PROFILE_Q_MAX,
     _PROFILE_Q_MIN,
+    _central_gamma_timescale,
     _eta_q,
     _finite_profile_scales,
     _radioactive_heating_shape,
@@ -176,15 +177,19 @@ def _solve_lightcurve(profile: str):
 
 def _radioactive_deposition(
     t_days: np.ndarray,
+    profile: str,
 ) -> np.ndarray:
-    """Return the deposited radioactive heating used by BPL/Ia transport."""
+    """Return the deposited radioactive heating for the selected profile."""
     t_s = np.asarray(t_days, dtype=float) * DAY
-    t_gamma = np.sqrt(
-        3.0
-        * PARAMS["kappa_gamma"]
-        * PARAMS["M_ej"]
-        * M_SUN
-        / (4.0 * np.pi * (PARAMS["v_ej"] * 1.0e9) ** 2)
+    t_gamma = _central_gamma_timescale(
+        PARAMS["M_ej"] * M_SUN,
+        PARAMS["v_ej"] * 1.0e9,
+        PARAMS["kappa_gamma"],
+        profile,
+        PARAMS["delta"],
+        PARAMS["n"],
+        _PROFILE_Q_MIN,
+        _PROFILE_Q_MAX,
     )
 
     specific_heating = (
@@ -212,15 +217,16 @@ def plot_lightcurve_effect() -> Path:
         ax.plot(lc.t_days, lc.Lbol, **style)
 
     heating_time = np.linspace(0.0, T_MAX_DAYS, NY + 1)
-    ax.plot(
-        heating_time,
-        _radioactive_deposition(heating_time),
-        color="0.15",
-        linestyle=":",
-        linewidth=2.0,
-        label="Deposited heating",
-        zorder=2,
-    )
+    for profile, meta in PROFILE_META.items():
+        ax.plot(
+            heating_time,
+            _radioactive_deposition(heating_time, profile),
+            color=meta["color"],
+            linestyle=":",
+            linewidth=1.5,
+            zorder=2,
+        )
+    ax.plot([], [], color="0.15", linestyle=":", label="Deposited heating")
 
     ax.set(
         yscale="log",

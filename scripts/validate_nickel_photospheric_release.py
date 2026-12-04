@@ -31,6 +31,7 @@ from transfit.models.nickel import (
     _PHOTOSPHERE_TAU,
     _PROFILE_Q_MAX,
     _PROFILE_Q_MIN,
+    _central_gamma_timescale,
     _finite_profile_scales,
     _q_profile_moment,
 )
@@ -107,20 +108,26 @@ def _profile_scales(profile: str):
     )
 
 
-def _deposited_heating(t_s: np.ndarray) -> np.ndarray:
+def _deposited_heating(t_s: np.ndarray, profile: str) -> np.ndarray:
     t_s = np.asarray(t_s, float)
-    mass = PARAMS["M_ej"] * M_SUN
-    nickel_mass = PARAMS["M_ni"] * M_SUN
-    velocity = PARAMS["v_ej"] * 1.0e9
-    t_gamma = np.sqrt(
-        3.0 * PARAMS["kappa_gamma"] * mass / (4.0 * PI * velocity**2)
+    t_gamma = _central_gamma_timescale(
+        PARAMS["M_ej"] * M_SUN,
+        PARAMS["v_ej"] * 1.0e9,
+        PARAMS["kappa_gamma"],
+        profile,
+        PARAMS["delta"],
+        PARAMS["n"],
+        _PROFILE_Q_MIN,
+        _PROFILE_Q_MAX,
     )
     deposition = np.ones_like(t_s)
     positive = t_s > 0.0
     deposition[positive] = 1.0 - np.exp(-(t_gamma / t_s[positive]) ** 2)
-    intrinsic = nickel_mass * (
-        (EPSILON_NI - EPSILON_CO) * np.exp(-t_s / TAU_NI)
-        + EPSILON_CO * np.exp(-t_s / TAU_CO)
+    ni_exponential = np.exp(-t_s / TAU_NI)
+    co_exponential = np.exp(-t_s / TAU_CO)
+    intrinsic = PARAMS["M_ni"] * M_SUN * (
+        EPSILON_NI * ni_exponential
+        + EPSILON_CO * (co_exponential - ni_exponential)
     )
     return intrinsic * deposition
 
@@ -170,23 +177,24 @@ def _uniform_transport_metrics() -> dict:
         density_profile="uniform",
     )
     sample = np.array([0, 4, 19, 39])
+    # Match the current Uniform outer-boundary regression in the test suite.
     expected_lbol = np.array([
         4.251858603503674e41,
-        1.891120557627752e41,
-        2.864828527043953e41,
-        1.2153136980922354e42,
+        1.8911205719718333e41,
+        2.8654056242033364e41,
+        1.2153597460957182e42,
     ])
     expected_temperature = np.array([
         19517.924591761748,
-        7531.442382995671,
+        7531.442397277101,
         4500.0,
         4500.0,
     ])
     expected_radius = np.array([
         6.412296018535892e13,
         2.872068009267946e14,
-        9.901835714486038e14,
-        2.0394384208131972e15,
+        9.902832987701920e14,
+        2.0394770574129868e15,
     ])
 
     assert state.density_profile == "uniform"
@@ -258,7 +266,7 @@ def _transport_metrics(profile: str) -> dict:
     ])
     tau_error = float(np.max(np.abs(tau_ph / _PHOTOSPHERE_TAU - 1.0)))
 
-    heating = _deposited_heating(state.t_s)
+    heating = _deposited_heating(state.t_s, profile)
     thin_heating_error = max(
         _max_relative(state.Ldirect, heating, thin),
         _max_relative(state.Lbol, heating, thin),
