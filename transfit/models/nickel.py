@@ -73,12 +73,14 @@ def _gamma_deposition_fraction(t_phys, t_gamma):
 def _radioactive_heating_shape(t_phys, t_gamma):
     """Return deposited Ni-to-Co heating normalized by ``epsilon_Ni-epsilon_Co``."""
     t_phys = np.asarray(t_phys, dtype=float)
-    e_co_ratio = EPSILON_CO / (EPSILON_NI - EPSILON_CO)
-    radioactive = (
-        np.exp(-t_phys / TAU_NI)
-        + e_co_ratio * np.exp(-t_phys / TAU_CO)
+    ni_exponential = np.exp(-t_phys / TAU_NI)
+    co_exponential = np.exp(-t_phys / TAU_CO)
+    decay_power_per_gram = (
+        EPSILON_NI * ni_exponential
+        + EPSILON_CO * (co_exponential - ni_exponential)
     )
-    return radioactive * _gamma_deposition_fraction(t_phys, t_gamma)
+    deposited_power_per_gram = decay_power_per_gram * _gamma_deposition_fraction(t_phys, t_gamma)
+    return deposited_power_per_gram / (EPSILON_NI - EPSILON_CO)
 
 
 def _build_time_grid(y_max, Ny):
