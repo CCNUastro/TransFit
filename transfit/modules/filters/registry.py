@@ -123,13 +123,13 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
             "svo_fps_id": "Palomar/ZTF.i"
         },
     },
-        "lsst.u": {
+    "lsst.u": {
         "kind": "mono",
-        "nu_eff_hz": 8.14e+14,
+        "nu_eff_hz": 8.08e+14,
         "zero_points_jy": {},
         "meta": {
             "family": "LSST",
-            "svo_fps_id": "LSST/LSST.u"
+            "svo_fps_id": "LSST/LSSTv19.u"
         }
     },
     "lsst.g": {
@@ -138,25 +138,25 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
         "zero_points_jy": {},
         "meta": {
             "family": "LSST",
-            "svo_fps_id": "LSST/LSST.g"
+            "svo_fps_id": "LSST/LSSTv19.g"
         }
     },
     "lsst.r": {
         "kind": "mono",
-        "nu_eff_hz": 4.81e+14,
+        "nu_eff_hz": 4.82e+14,
         "zero_points_jy": {},
         "meta": {
             "family": "LSST",
-            "svo_fps_id": "LSST/LSST.r"
+            "svo_fps_id": "LSST/LSSTv19.r"
         }
     },
     "lsst.i": {
         "kind": "mono",
-        "nu_eff_hz": 3.98e+14,
+        "nu_eff_hz": 3.97e+14,
         "zero_points_jy": {},
         "meta": {
             "family": "LSST",
-            "svo_fps_id": "LSST/LSST.i"
+            "svo_fps_id": "LSST/LSSTv19.i"
         }
     },
     "lsst.z": {
@@ -165,16 +165,16 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
         "zero_points_jy": {},
         "meta": {
             "family": "LSST",
-            "svo_fps_id": "LSST/LSST.z"
+            "svo_fps_id": "LSST/LSSTv19.z"
         }
     },
     "lsst.y": {
         "kind": "mono",
-        "nu_eff_hz": 3.08e+14,
+        "nu_eff_hz": 3.07e+14,
         "zero_points_jy": {},
         "meta": {
             "family": "LSST",
-            "svo_fps_id": "LSST/LSST.y"
+            "svo_fps_id": "LSST/LSSTv19.y"
         }
     },
 }
