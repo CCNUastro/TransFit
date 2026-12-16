@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from math import isfinite
 from typing import Dict, Iterable, Optional
+from warnings import warn
 
 import numpy as np
 
@@ -249,16 +251,28 @@ def validate_filter_map(
     used_bands: Iterable[str],
     mag_system: str = "ab",
 ) -> Dict[str, FilterProfile]:
-    return normalize_filters(filters, used_bands=used_bands, mag_system=mag_system)
+    bands = tuple(dict.fromkeys(normalize_band_label(band) for band in used_bands))
+    filter_map = normalize_filters(filters, used_bands=bands, mag_system=mag_system)
+    bandpasses = [band for band in bands if filter_map[band].kind == "bandpass"]
+    for band in bandpasses:
+        mono_effective_frequency(filter_map[band])
+    if bandpasses:
+        warn(
+            f"Sampling the SED at the stored frequencies for bandpass filters {bandpasses}. "
+            "The photometry model does not integrate their throughput curves.",
+            stacklevel=3,
+        )
+    return filter_map
 
 
 def mono_effective_frequency(profile: FilterProfile) -> float:
-    if profile.kind != "mono" or profile.nu_eff_hz is None:
-        raise NotImplementedError(
-            f"Filter {profile.label!r} is not a mono-frequency filter. "
-            "Bandpass photometry is not implemented yet."
+    frequency = profile.nu_eff_hz
+    if frequency is None or not isfinite(frequency) or frequency <= 0.0:
+        raise ValueError(
+            f"Filter {profile.label!r} requires a positive finite nu_eff_hz "
+            "for monochromatic photometry."
         )
-    return float(profile.nu_eff_hz)
+    return frequency
 
 
 def mono_effective_wavelength_A(profile: FilterProfile) -> float:
