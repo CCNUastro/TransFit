@@ -99,18 +99,30 @@ class FilterProfile:
         inst_name = svo_fps_id.split("/")[1].split(".")[0]
         transmission = SvoFps.get_transmission_data(svo_fps_id)
         metadata = SvoFps.get_filter_metadata(svo_fps_id)
+        if "detector" in kwargs:
+            detector = str(kwargs["detector"]).strip().lower()
+        else:
+            det_code = str(metadata.get("DetectorType", "0")).strip()
+            detector = "photon" if det_code == "1" else "energy"
+        if detector not in ("energy", "photon"):
+            raise ValueError(f"Unknown detector type {detector!r}.")
+
         wav_arr = transmission["Wavelength"].quantity.to_value(u.AA)
         throughput_arr = transmission["Transmission"].quantity.value
-        numerator = np.trapezoid(wav_arr*throughput_arr, x=wav_arr)
-        denominator = np.trapezoid(throughput_arr, x=wav_arr)
-        lambda_eff = (numerator/denominator)*u.AA
+        if detector == "photon":
+            numerator = np.trapezoid(wav_arr * throughput_arr, x=wav_arr)
+            denominator = np.trapezoid(throughput_arr / wav_arr, x=wav_arr)
+        else:
+            numerator = np.trapezoid(throughput_arr, x=wav_arr)
+            denominator = np.trapezoid(throughput_arr / (wav_arr ** 2), x=wav_arr)
+        lambda_eff = np.sqrt(numerator / denominator) * u.AA
         nu_eff_hz = lambda_eff.to_value(u.Hz, u.spectral())
         return cls(
             label=str(label),
             filter_id=f"svo_fps:{svo_fps_id}",
             kind="bandpass",
             source="svo_fps",
-            detector=str(kwargs.get("detector", "energy")),
+            detector=detector,
             nu_eff_hz=nu_eff_hz,
             wavelength_A=wav_arr,
             throughput=throughput_arr,

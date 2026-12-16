@@ -8,7 +8,8 @@ from .core import FilterProfile
 _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     "johnson_cousins.U": {
         "kind": "mono",
-        "nu_eff_hz": 8.44e14,
+        "detector": "energy",
+        "nu_eff_hz": 8.54e+14,
         "zero_points_jy": {"vega": 1438.73},
         "meta": {
             "family": "Johnson-Cousins",
@@ -17,7 +18,8 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "johnson_cousins.B": {
         "kind": "mono",
-        "nu_eff_hz": 6.80e14,
+        "detector": "energy",
+        "nu_eff_hz": 6.83e+14,
         "zero_points_jy": {"vega": 4260.0},
         "meta": {
             "family": "Johnson-Cousins",
@@ -26,7 +28,8 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "johnson_cousins.V": {
         "kind": "mono",
-        "nu_eff_hz": 5.50e14,
+        "detector": "energy",
+        "nu_eff_hz": 5.45e+14,
         "zero_points_jy": {"vega": 3640.0},
         "meta": {
             "family": "Johnson-Cousins",
@@ -35,7 +38,8 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "johnson_cousins.R": {
         "kind": "mono",
-        "nu_eff_hz": 4.70e14,
+        "detector": "energy",
+        "nu_eff_hz": 4.67e+14,
         "zero_points_jy": {"vega": 3080.0},
         "meta": {
             "family": "Johnson-Cousins",
@@ -44,7 +48,8 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "johnson_cousins.I": {
         "kind": "mono",
-        "nu_eff_hz": 3.90e14,
+        "detector": "energy",
+        "nu_eff_hz": 3.81e+14,
         "zero_points_jy": {"vega": 2550.0},
         "meta": {
             "family": "Johnson-Cousins",
@@ -53,7 +58,8 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "sdss.u": {
         "kind": "mono",
-        "nu_eff_hz": 8.42e+14,
+        "detector": "photon",
+        "nu_eff_hz": 8.43e+14,
         "zero_points_jy": {},
         "meta": {
             "family": "SDSS",
@@ -62,7 +68,8 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "sdss.g": {
         "kind": "mono",
-        "nu_eff_hz": 6.35e+14,
+        "detector": "photon",
+        "nu_eff_hz": 6.38e+14,
         "zero_points_jy": {},
         "meta": {
             "family": "SDSS",
@@ -71,6 +78,7 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "sdss.r": {
         "kind": "mono",
+        "detector": "photon",
         "nu_eff_hz": 4.85e+14,
         "zero_points_jy": {},
         "meta": {
@@ -80,6 +88,7 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "sdss.i": {
         "kind": "mono",
+        "detector": "photon",
         "nu_eff_hz": 4.00e+14,
         "zero_points_jy": {},
         "meta": {
@@ -89,6 +98,7 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "sdss.z": {
         "kind": "mono",
+        "detector": "photon",
         "nu_eff_hz": 3.35e+14,
         "zero_points_jy": {},
         "meta": {
@@ -98,7 +108,8 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "ztf.g": {
         "kind": "mono",
-        "nu_eff_hz": 6.25e14,
+        "detector": "photon",
+        "nu_eff_hz": 6.27e+14,
         "zero_points_jy": {},
         "meta": {
             "family": "ZTF",
@@ -107,7 +118,8 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "ztf.r": {
         "kind": "mono",
-        "nu_eff_hz": 4.66e14,
+        "detector": "photon",
+        "nu_eff_hz": 4.67e+14,
         "zero_points_jy": {},
         "meta": {
             "family": "ZTF",
@@ -116,7 +128,8 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "ztf.i": {
         "kind": "mono",
-        "nu_eff_hz": 3.80e14,
+        "detector": "photon",
+        "nu_eff_hz": 3.81e+14,
         "zero_points_jy": {},
         "meta": {
             "family": "ZTF",
@@ -125,7 +138,8 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "lsst.u": {
         "kind": "mono",
-        "nu_eff_hz": 8.08e+14,
+        "detector": "photon",
+        "nu_eff_hz": 8.09e+14,
         "zero_points_jy": {},
         "meta": {
             "family": "LSST",
@@ -134,7 +148,8 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "lsst.g": {
         "kind": "mono",
-        "nu_eff_hz": 6.24e+14,
+        "detector": "photon",
+        "nu_eff_hz": 6.26e+14,
         "zero_points_jy": {},
         "meta": {
             "family": "LSST",
@@ -143,7 +158,8 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "lsst.r": {
         "kind": "mono",
-        "nu_eff_hz": 4.82e+14,
+        "detector": "photon",
+        "nu_eff_hz": 4.83e+14,
         "zero_points_jy": {},
         "meta": {
             "family": "LSST",
@@ -152,6 +168,7 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "lsst.i": {
         "kind": "mono",
+        "detector": "photon",
         "nu_eff_hz": 3.97e+14,
         "zero_points_jy": {},
         "meta": {
@@ -161,7 +178,8 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "lsst.z": {
         "kind": "mono",
-        "nu_eff_hz": 3.45e+14,
+        "detector": "photon",
+        "nu_eff_hz": 3.46e+14,
         "zero_points_jy": {},
         "meta": {
             "family": "LSST",
@@ -170,6 +188,7 @@ _BUILTIN_FILTERS: Dict[str, Dict[str, object]] = {
     },
     "lsst.y": {
         "kind": "mono",
+        "detector": "photon",
         "nu_eff_hz": 3.07e+14,
         "zero_points_jy": {},
         "meta": {
@@ -202,7 +221,7 @@ def get_builtin_filter(*, label: str, filter_id: str) -> FilterProfile:
         filter_id=str(payload["filter_id"]),
         kind=str(payload["kind"]),
         source="builtin",
-        detector="energy",
+        detector=str(payload.get("detector", "energy")),
         nu_eff_hz=float(payload["nu_eff_hz"]) if payload.get("nu_eff_hz") is not None else None,
         zero_points_jy=dict(payload.get("zero_points_jy", {}) or {}),
         meta=dict(payload.get("meta", {}) or {}),
