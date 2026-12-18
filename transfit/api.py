@@ -695,9 +695,9 @@ def _resolve_solver_kwargs(
     elif model_canonical == "csm":
         if "photosphere_mode" in opts:
             photosphere_mode = str(opts["photosphere_mode"]).strip().lower()
-            if photosphere_mode not in {"tau", "outer"}:
+            if photosphere_mode != "tau":
                 raise ValueError(
-                    "solver_kwargs['photosphere_mode'] must be 'tau' or 'outer'."
+                    "solver_kwargs['photosphere_mode'] must be 'tau'."
                 )
             out["photosphere_mode"] = photosphere_mode
         if "reverse_shock" in opts:
@@ -2057,13 +2057,6 @@ def _validate_density_structure_fit_configuration(
         )
 
 
-def _csm_photosphere_mode(model: str, model_kwargs: Optional[Dict[str, Any]]) -> str:
-    if model in CSM_NI_MODELS:
-        return "tau"
-    solver_kwargs = dict((model_kwargs or {}).get("solver_kwargs", {}) or {})
-    return str(solver_kwargs.get("photosphere_mode", "tau")).strip().lower()
-
-
 def _validate_csm_photosphere_fit_configuration(
     *,
     model: str,
@@ -2073,9 +2066,7 @@ def _validate_csm_photosphere_fit_configuration(
     model_canonical = canonical_model_name(model, warn_legacy=False)
     if model_canonical not in {"csm", *CSM_NI_MODELS}:
         return
-    if _csm_photosphere_mode(model_canonical, model_kwargs) == "tau" and "T_floor" in dict(
-        priors or {}
-    ):
+    if "T_floor" in dict(priors or {}):
         if model_canonical in CSM_NI_MODELS:
             raise ValueError(
                 "CSM+Ni determines temperature from the photospheric radius, "
@@ -2083,8 +2074,7 @@ def _validate_csm_photosphere_fit_configuration(
             )
         raise ValueError(
             "CSM photosphere_mode='tau' determines temperature from the "
-            "tau=2/3 radius, so T_floor is inactive and cannot be sampled. "
-            "Use photosphere_mode='outer' to fit T_floor."
+            "tau=2/3 radius, so T_floor is inactive and cannot be sampled."
         )
 
 
@@ -2099,7 +2089,6 @@ def _apply_multiband_csm_photosphere_defaults(
     model_canonical = canonical_model_name(model, warn_legacy=False)
     if (
         model_canonical in {"csm", *CSM_NI_MODELS}
-        and _csm_photosphere_mode(model_canonical, model_kwargs) == "tau"
         and "T_floor" not in dict(priors_model or {})
         and "T_floor" not in fixed_out
     ):

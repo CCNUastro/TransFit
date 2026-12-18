@@ -13,8 +13,8 @@ ENGINE = csm.CSMModel()
     (1.e3, 2., False), (1.e5, 2., False), (1.e3, 0., False), (1.e3, 1.5, True)])
 def test_energy_from_cells_and_luminosity_from_boundary(radius, slope, reverse):
     theta = (1., 1., 10., radius, .01*radius, .34, slope, 10., 1., 1., 5000.)
-    d = ENGINE._calculate_variant(
-        theta, solver_mode=MODE, reverse_shock=reverse, return_full=True,
+    d = ENGINE.calculate_light_curve(
+        theta, reverse_shock=reverse, return_full=True,
         store_history=True, t_max_days=20000. if radius == 1.e5 else 1000.)
     i, sc, p = d["shock_end_index"], d["scales"], d["params"]
     assert (p["N_x"], p["N_t"]) == (100, 1000)
@@ -59,16 +59,12 @@ def test_energy_from_cells_and_luminosity_from_boundary(radius, slope, reverse):
         # exit. Check continuity at the handoff and energy powering the tail.
         assert d["L_bol"][i+1] == pytest.approx(d["L_surface"][i], rel=1.e-5)
         assert d["E_escaped"][-1]-d["E_escaped"][i] <= d["E_rad"][i]*(1.+1.e-10)
-        # Integrate the same physical shock using the independent Hermite
-        # quadrature in the moving-shell solver.
-        shell = ENGINE._calculate_variant(theta, solver_mode="moving_shell", return_full=True)
-        assert heat[-1] == pytest.approx(shell["E_heat"][-1], rel=1.e-5)
 
 
 def test_thin_wind_heating_integrates_swept_mass_independently_of_partition():
     theta = (1., 1., 10., 120., 100., .34, 2., 10., 1., .7, 5000.)
-    full, short = [ENGINE._calculate_variant(
-        theta, solver_mode=MODE, return_full=True, t_max_days=t) for t in (150., .001)]
+    full, short = [ENGINE.calculate_light_curve(
+        theta, return_full=True, t_max_days=t) for t in (150., .001)]
     assert short["shock_end_index"] == len(short["t_s"]) - 1
     p = full["params"]
     shock = csm._solve_shock_ode(p)
@@ -82,11 +78,10 @@ def test_thin_wind_heating_integrates_swept_mass_independently_of_partition():
         assert d["E_heat"][-1] == pytest.approx(heat, rel=1.e-11)
 
 
-@pytest.mark.parametrize("photo", ["tau", "outer"])
-def test_public_conservative_source_and_dark_epochs(photo):
+def test_public_conservative_source_and_dark_epochs():
     params = dict(M_ej=1., E_sn=1., M_csm=.1, R_csm_out=1000., kappa=.34, s=2.,
                   n=10., delta=1., eps_sh=1., T_floor=5000.)
-    kwargs = dict(photosphere_mode=photo)
+    kwargs = dict(photosphere_mode="tau")
     theta = (1., 1., .1, 1000., 100., .34, 2., 10., 1., 1., 5000.)
     d = ENGINE.calculate_light_curve(theta, **kwargs, return_full=True)
     lc = tf.lightcurve_bol(model="csm", params=params, z=0., solver_kwargs=kwargs)
@@ -136,7 +131,7 @@ def test_cn_against_dense_solution_including_expansion_and_robin_face():
 
 def test_tau_tracks_the_native_emitting_radius_and_samples_local_gradients():
     theta = (1., 1., .1, 1.e5, 1.e3, .34, 2., 10., 1., 1., 5000.)
-    d = ENGINE._calculate_variant(theta, solver_mode=MODE, photosphere_mode="tau",
+    d = ENGINE.calculate_light_curve(theta, photosphere_mode="tau",
                                      return_full=True, store_history=True, t_max_days=20000.)
     s = d["scales"]
     below, above, tail = (d[key] for key in ("diffusion_phase", "shock_following_phase", "cooling_phase"))
@@ -158,9 +153,6 @@ def test_tau_tracks_the_native_emitting_radius_and_samples_local_gradients():
         assert d["L_bol_diffusion"][k] == pytest.approx(expected, rel=1.e-8, abs=1.e-13*d["L_bol"].max())
     np.testing.assert_array_equal(d["L_bol"], np.maximum(d["L_bol_diffusion"], 0.))
     assert np.max(abs(d["L_bol_diffusion"]-d["L_surface"])) > .1*d["L_bol"].max()
-    outer = ENGINE._calculate_variant(theta, solver_mode=MODE, photosphere_mode="outer",
-                                        return_full=True, t_max_days=20000.)
-    np.testing.assert_array_equal(outer["L_bol"], outer["L_surface"])
 
 
 def test_default_keeps_stored_radiation_visible_until_and_after_exit():
@@ -191,7 +183,7 @@ def test_default_api_and_fit_use_the_same_source_and_keep_dark_epochs():
     params = dict(M_ej=1., E_sn=1., M_csm=.1, R_csm_out=1000., kappa=.34, s=2.,
                   n=10., delta=1., eps_sh=1., T_floor=5000.)
     theta = (1., 1., .1, 1000., 100., .34, 2., 10., 1., 1., 5000.)
-    d = ENGINE._calculate_variant(theta, solver_mode=MODE, return_full=True)
+    d = ENGINE.calculate_light_curve(theta, return_full=True)
     lc = tf.lightcurve_bol(model="csm", params=params, z=0.)
     np.testing.assert_array_equal(lc.Lbol, np.maximum(d["L_bol_diffusion"], 0.))
     np.testing.assert_array_equal(lc.Teff, d["T_eff"])

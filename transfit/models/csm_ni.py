@@ -40,22 +40,6 @@ class CSMNiModel:
         store_history=False, rtol_ode=1.e-6, atol_ode=1.e-8, shock_max_step=0.8,
         shock_ode_solver="numba", shock_rk_dx=0.05,
     ):
-        """Transport ejecta light and shock heat through the same CSM grid."""
-        return self._calculate_variant(
-            theta, Nx, Ny, t_max_days, return_full, density_profile=density_profile,
-            nickel_R0=nickel_R0, shell_width_fraction=shell_width_fraction,
-            store_history=store_history, rtol_ode=rtol_ode, atol_ode=atol_ode,
-            shock_max_step=shock_max_step, shock_ode_solver=shock_ode_solver,
-            shock_rk_dx=shock_rk_dx,
-        )
-
-    def _calculate_variant(
-        self, theta, Nx=100, Ny=1000, t_max_days=150., return_full=False, *,
-        density_profile=None, nickel_R0=None, shell_width_fraction=None,
-        solver_mode="conservative_source", store_history=False,
-        rtol_ode=1.e-6, atol_ode=1.e-8, shock_max_step=0.8,
-        shock_ode_solver="numba", shock_rk_dx=0.05,
-    ):
         """Solve the interaction and cooling stages on one radial CSM grid.
 
         The CSM receives radioactive ejecta light through shock exit.
@@ -107,13 +91,6 @@ class CSMNiModel:
             M_ej=mej * M_SUN, M_csm=mcsm * M_SUN, R_in=rin * R_SUN, R_csm=rout * R_SUN,
             density_profile=profile, eps_rs=ers,
         )
-        if solver_mode == "moving_shell":
-            from .csm_shell import solve_shell
-
-            ni = dict(R0=nickel_R0*R_SUN, mni=mni*M_SUN, fni=fni, kej=kej, kg=kg)
-            return solve_shell(p, values, return_full, store_history=store_history, nickel=ni)
-        if solver_mode != "conservative_source":
-            raise ValueError("Unsupported CSM+Ni solver_mode.")
         from .csm_conservative import solve_source
 
         p = _finite_shock_params(p, pure_csm=False)
