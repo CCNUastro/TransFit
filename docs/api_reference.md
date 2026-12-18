@@ -91,7 +91,7 @@ inspect their parameters with `model_param_names(model)`. See the
 | `n` | outer ejecta density power-law index |
 | `delta` | inner ejecta density power-law index |
 | `eps_sh` | shock radiation efficiency |
-| `T_floor` | temperature floor, K |
+| `T_floor` | Accepted for compatibility and inactive for CSM. |
 
 The fitting interface uses the optional parameter `t_shift` to shift the model
 time axis. It is constrained to be non-negative; set `t_shift=0.0` in `fixed`
@@ -522,7 +522,7 @@ For the `csm` model, `solver_kwargs` additionally accepts:
 
 | Key | Default | Meaning |
 |---|---:|---|
-| `photosphere_mode` | `"tau"` | `"tau"` uses the optical-depth photosphere; `"outer"` retains the legacy outer-boundary/temperature-floor treatment. |
+| `photosphere_mode` | `"tau"` | Only the optical-depth photosphere is supported. This option can be omitted. |
 | `reverse_shock` | `False` | Add reverse-shock heating to the forward-shock source. |
 
 The reverse-shock option is enabled with:
@@ -571,12 +571,11 @@ the photosphere. Power is evaluated at the shock and deposited 1% of the
 original CSM width behind it, clamped at the inner boundary. This fixed
 offset can delay the peak in compact, massive winds.
 
-In the default `tau` mode the sampling radius and the blackbody radius
+The sampling radius and the blackbody radius
 follow the optical-depth 2/3 surface, then the forward shock, then the
 expanding outer edge. The solver interpolates outward face luminosities.
 On coarse cells wider than the offset it starts interpolating to the next
 outward face earlier to keep the source behind the flux sample.
-The pure CSM `outer` option samples the outer boundary throughout.
 
 Bolometric and multiband predictions use
 `L_bol = max(L_bol_diffusion, 0) + L_ni_direct`. Only new ejecta light
@@ -624,18 +623,7 @@ The physical constraints are `n > 5`, `n > s`, and `0 <= delta < 3`.
 An optically thin CSM with total radial optical depth at or below `2/3` is
 outside this diffusion model. Forward calls raise a physical-domain error;
 fitting treats such a sample as `-inf` rather than terminating the sampler.
-`T_floor` is inactive and fixed in `"tau"` multiband fits. To retain and fit
-the legacy temperature-floor prescription, select:
-
-```python
-model_kwargs={
-    "solver_kwargs": {
-        "Nx": 100,
-        "Ny": 1000,
-        "photosphere_mode": "outer",
-    }
-}
-```
+CSM multiband fits fix `T_floor`. The luminosity and emitting radius determine the temperature.
 
 For the nickel model, `delta` and `n` are physical model parameters rather than
 solver options:

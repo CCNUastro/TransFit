@@ -6,6 +6,55 @@
 
 ## v0.3
 
+### New CSM+Ni model
+
+Use `model="csm+ni"` (alias `csm_ni`) to couple shock heating and radioactive
+power through diffusion in circumstellar material (CSM). The ejecta follow
+a broken power law by default. The `ia_csm` preset uses exponential ejecta.
+Shock dynamics and radiation transport inside the ejecta use the same
+ejecta density profile.
+
+#### How luminosity enters the CSM
+
+TransFit first transports radiation powered by the $^{56}\mathrm{Ni}$ decay
+chain through the ejecta. The resulting emergent luminosity is
+$L_{\rm Ni,ej}$. From first contact through the instant the forward shock
+exits the CSM, $t_{\rm exit}$, the total power injected into the CSM is
+
+```math
+L_{\rm inj}=L_{\rm FS}+L_{\rm RS}+L_{\rm Ni,ej}.
+```
+
+The forward and reverse shock powers include the efficiencies `eps_fs` and
+`eps_rs`, respectively. All three terms follow the same moving source,
+located 1% of the initial CSM width behind the shock and limited by the
+inner edge.
+
+```math
+R_{\rm dep}(t)=\max\left[R_{\rm in}, R_{\rm sh}(t)-0.01(R_{\rm out}-R_{\rm in})\right].
+```
+
+The solver integrates the power along the shock trajectory over each time
+step and distributes the energy between adjacent cells.
+
+#### How the model computes the observed luminosity
+
+- **Before the shock reaches the photosphere**, sample the diffusion
+  luminosity at optical depth $\tau=2/3$.
+- **From photosphere crossing through CSM exit**, sample the diffusion
+  luminosity at the shock. Heating still enters the diffusion equation.
+  No shock power is added directly to the observed light.
+- **After CSM exit**, shock heating stops. Stored radiation cools as the
+  CSM expands and diffuses through its outer edge. Newly emerging ejecta
+  light now contributes directly, giving
+  $L_{\rm bol}=L_{\rm cool}+L_{\rm Ni,ej}$. The cooling solution already
+  includes previously deposited nickel energy.
+
+`csm`, `csm+ni` and `ia_csm` share one conservative finite-volume solver.
+Bolometric and multiband calculations use the same luminosity, radius and
+temperature. Pure CSM omits the nickel term. Remove the discontinued
+`photosphere_mode="outer"` option from older calls to use the photosphere.
+
 ### Upper limits in multi-band fitting
 
 - `MultiBandData` now accepts row-aligned `is_upper_limit` and

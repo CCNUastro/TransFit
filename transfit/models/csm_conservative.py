@@ -3,7 +3,62 @@ import numba
 import numpy as np
 
 from . import csm
-from .csm_remap import _heat_segments, _times
+
+
+def _times(p, shock, *, exit_power=2, cooling_power=4, interaction_fraction=.5):
+    sc = shock["scales"]
+    start, exit_y = sc["y_in"], shock["y_end"]
+    stop = max(exit_y, p["t_max_days"]*csm.DAY/sc["t_d"])
+    steps = p["N_t"]
+    pre = steps if stop == exit_y else int(steps*interaction_fraction)
+    # Log sampling resolves early deceleration; cluster at both sides of exit.
+    z = np.linspace(1., 0., pre+1)
+    before = exit_y * np.exp(np.log(start/exit_y)*z**exit_power)
+    before[0], before[-1] = start, exit_y
+    post = np.linspace(0., 1., steps-pre+1)
+    after = exit_y + (stop-exit_y)*post**cooling_power
+    if cooling_power > 4 and stop > exit_y:
+        # Keep adjacent physical timestamps distinguishable at high Ny.
+        pad = min(.5*(stop-exit_y), (steps-pre)*16.*np.spacing(exit_y))
+        after = exit_y + (stop-exit_y-pad)*post**cooling_power + pad*post
+        after[-1] = stop
+    photo = np.clip(shock["y_diff_end"], start, exit_y)
+    y = np.unique(np.r_[before, photo, after])
+    seconds = y * sc["t_d"]
+    ulp = np.spacing(seconds)
+    if np.any(np.diff(seconds) <= 4. * np.maximum(ulp[:-1], ulp[1:])):
+        y = csm._coalesce_scaled_time_duplicates(y, sc["t_d"], [start, exit_y, stop])
+    if exit_y not in y or y.size < 2:
+        raise ValueError("Unresolved shock exit time.")
+    return y
+
+
+def _heat_segments(p, shock, x, radius, unit, *, split_cells=False):
+    """Integrate L_sh/v_sh over radius, resolving rapid initial deceleration.
+
+    Split quadrature at ODE nodes and radiation-step edges. No extra diffusion
+    steps are taken. Begin at contact, excluding the pre-contact ODE segment.
+    """
+    sc = shock["scales"]
+    if shock["solver_kind"] == "numba":
+        nodes, times, speed = shock["x_sh_grid"], shock["y_sh_grid"], shock["w_sh_grid"]
+    else:
+        sol = shock["solver"]
+        nodes, times, speed = sol.y[0], sol.t, sol.y[2]
+    edges = np.union1d(radius, nodes[(nodes > 1.) & (nodes < x[-1])])
+    if split_cells:
+        edges = np.union1d(edges, x[1:-1])
+    sample = np.empty(2*len(edges)-1)
+    sample[::2] = edges
+    sample[1::2] = .5*(edges[:-1] + edges[1:])
+    w = np.interp(sample, nodes, speed)
+    y = np.interp(sample, nodes, times)*sc["y_in"]
+    power = csm._precompute_sources(
+        y, p, sc, np.ones_like(y, dtype=bool), sample, w)["L_sh_heat"]
+    f = power * p["R_in"] / (unit * sc["v_max"] * w)
+    parts = np.diff(edges) * (f[:-1:2] + 4.*f[1::2] + f[2::2]) / 6.
+    index = np.searchsorted(radius, edges[1:]) - 1
+    return index, parts, edges, f
 
 
 def _deposition(p, shock, x, radius, unit, ni_power=None, dt=None, shock_steps=None, *, buffer=0.):
@@ -182,11 +237,10 @@ def _diffuse(dy, a, volume, face, outer_factor, beta, dx, deposition, history,
 
 def solve_source(p, theta, return_full, *, store_history=False,
                  nickel_luminosity=None, initial_ejecta_radius=0.):
-    fld = p.get("fld", False)
     if store_history and not return_full:
         raise ValueError("store_history requires return_full=True.")
     if p["shock_kernel_cells"] != 2 or p["shock_kernel_width"] != 0.:
-        raise ValueError("conservative_source and fld use a local, trajectory-integrated source.")
+        raise ValueError("The CSM solver uses a local, trajectory-integrated source.")
     shock = csm._solve_shock_ode(p)
     sc = shock["scales"]
     td, outer, s = sc["t_d"], p["x_max"], p["s"]
@@ -218,38 +272,23 @@ def solve_source(p, theta, return_full, *, store_history=False,
         shock_steps = np.zeros_like(dy)
     # The public CSM models deposit both shock and ejecta power 1% of the
     # original wind width behind the shock, independent of resolution.
-    buffer = 0. if fld else (outer-1.)/100.
+    buffer = (outer-1.)/100.
     deposition = _deposition(p, shock, x, r[:end+1], unit, ni_power, td*dy,
                              shock_steps, buffer=buffer)
     volume = np.diff(edges)*(edges[:-1]**2+edges[:-1]*edges[1:]+edges[1:]**2)/3.
     face = outer**2 * edges[1:-1]**(2.+s)/np.diff(x[1:-1])
     hist = np.zeros((len(y), len(x))) if store_history else None
-    tau_mode = p["photosphere_mode"] == "tau"
     phase = np.where(y[1:] > y[end], 2, y[1:] > shock["y_diff_end"]).astype(np.int8)
     # Read the local flux for both public predictions and diagnostics.
     # The finite-volume budget always uses flux through the outer face.
-    sampling = None
-    if return_full or (tau_mode and not fld):
-        target = np.full_like(dy, outer)
-        if tau_mode:
-            target[:end] = np.where(phase[:end] == 0, sc["x_diff_max"], r[1:end+1])
-            target[end-1] = outer
-            if not fld:
-                sampling = _sampling(x, target[:end], buffer)
+    target = np.full_like(dy, outer)
+    target[:end] = np.where(phase[:end] == 0, sc["x_diff_max"], r[1:end+1])
+    target[end-1] = outer
+    sampling = _sampling(x, target[:end], buffer)
     interaction_retry = np.zeros(end, dtype=np.bool_)
     details = {}
-    if fld:
-        from .csm_fld import transport
-
-        state, sampling, edge_ratio, details = transport(
-            sc, edges, x, s, dy, a, volume, face, deposition, hist,
-            target[:end] if return_full and tau_mode else None, interaction_retry)
-        heat, stored, flux, escaped, work, u, retry = state
-        sc = dict(sc, surface_flux_factor=1., beta_int=None, eddington_extrapolation_tau=None)
-        details["no_initial_photosphere"] = tau_mode and sc["x_diff_max"] == 1.
-    else:
-        heat, stored, flux, escaped, work, u, retry = _diffuse(
-            dy, a, volume, face, outer**(4.+s), beta, dx, deposition, hist, sampling, interaction_retry)
+    heat, stored, flux, escaped, work, u, retry = _diffuse(
+        dy, a, volume, face, outer**(4.+s), beta, dx, deposition, hist, sampling, interaction_retry)
     injected = np.cumsum(heat)*unit
     if shock_steps is None:
         shock_steps = heat
@@ -276,7 +315,7 @@ def solve_source(p, theta, return_full, *, store_history=False,
         diffusion[:end] = sampling[-1]*unit/td
         diffusion[target == outer] = surface[target == outer]
     # Keep the signed diagnostic. Only outward luminosity powers the SED.
-    lum = surface if fld else np.maximum(diffusion, 0.)
+    lum = np.maximum(diffusion, 0.)
     t = times[1:]
     if ni_power is not None:
         # New ejecta light bypasses the CSM only after shock exit.
@@ -289,23 +328,17 @@ def solve_source(p, theta, return_full, *, store_history=False,
         raise csm.NonPhysicalModelError("Non-finite CSM luminosity.")
     temp, ph, rout = csm._photosphere(lum, a[1:], r[1:], phase, p, sc)
     temp[lum == 0.] = 0.
-    if p["photosphere_mode"] == "outer":
-        ph[lum == 0.] = rout[lum == 0.]
     if not return_full:
         return t, lum, temp, ph
-    powers = csm._precompute_sources(y, x, p, sc, y <= y[end], r, w, power_only=True)
+    powers = csm._precompute_sources(y, p, sc, y <= y[end], r, w)
     interaction = dict(dE_heat=unit*shock_steps[:end], E_injected=injected[:end], dE_escaped=unit*escaped[:end],
                        E_heat=shock_energy[:end], E_escaped=radiated[:end],
                        E_remaining=internal[:end], residual=residual[:end])
     weights = unit*volume
-    if fld:
-        initial = np.r_[u[0], u, u[-1]*edge_ratio]
-        exit_flux = 4.*csm.PI*p["R_csm"]**2*csm.C_LIGHT*sc["u0"]*initial[-1]
-    else:
-        initial = np.r_[u[0], u, u[-1]*beta[end]/(beta[end]+dx)]
-        exit_flux = sc["L0"]*outer**(2.+s)*u[-1]/(beta[end]+dx)
+    initial = np.r_[u[0], u, u[-1]*beta[end]/(beta[end]+dx)]
+    exit_flux = sc["L0"]*outer**(2.+s)*u[-1]/(beta[end]+dx)
     return dict(
-        solver_mode="fld" if fld else "conservative_source", theta=tuple(theta), params=p, scales=sc,
+        solver_mode="conservative_source", theta=tuple(theta), params=p, scales=sc,
         **details,
         t_s=t, t_day=t/csm.DAY, initial_time_s=times[0], x_grid=x, y_grid=y[1:],
         L_bol=lum, L_surface=surface, L_bol_diffusion=diffusion, luminosity_x=target,
