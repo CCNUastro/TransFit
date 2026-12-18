@@ -1,7 +1,7 @@
 # transfit/api.py
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import warnings
 from typing import Callable, Dict, List, Optional, Sequence, Literal, Any, Tuple
 
@@ -647,6 +647,7 @@ def _solve_state(
     return t_s, Lbol, Teff, Rph, None
 
 
+_CSM_MODELS = CSM_NI_MODELS | {"csm"}
 _BASE_SOLVER_KEYS = {"Nx", "Ny"}
 _NICKEL_SOLVER_KEYS = {"density_profile"}
 _CSM_SOLVER_KEYS = {"photosphere_mode", "reverse_shock"}
@@ -717,22 +718,23 @@ def _resolve_solver_kwargs(
     return out
 
 
-def _require_positive_finite(name: str, arr: np.ndarray) -> None:
+def _require_positive_finite(name: str, arr: np.ndarray, *, allow_zero=False) -> None:
     values = np.asarray(arr, float)
     if values.size == 0:
         raise _NonPhysicalModelOutput(f"Model produced an empty {name} grid.")
-    bad = ~np.isfinite(values) | (values <= 0.0)
+    bad = ~np.isfinite(values) | (values < 0.0 if allow_zero else values <= 0.0)
     if np.any(bad):
         first = float(values.reshape(-1)[int(np.where(bad.reshape(-1))[0][0])])
+        sign = "negative" if allow_zero else "non-positive"
         raise _NonPhysicalModelOutput(
-            f"Model produced non-positive or non-finite {name}; first invalid value is {first!r}."
+            f"Model produced {sign} or non-finite {name}; first invalid value is {first!r}."
         )
 
 
-def _validate_solved_state(Lbol, Teff, Rph, photosphere_valid=None) -> None:
-    _require_positive_finite("Lbol", Lbol)
+def _validate_solved_state(Lbol, Teff, Rph, photosphere_valid=None, *, allow_dark=False) -> None:
+    _require_positive_finite("Lbol", Lbol, allow_zero=allow_dark)
     if photosphere_valid is None:
-        _require_positive_finite("Teff", Teff)
+        _require_positive_finite("Teff", Teff, allow_zero=allow_dark)
         _require_positive_finite("Rph", Rph)
         return
 
@@ -999,7 +1001,10 @@ def lightcurve_bol(
         if transport is not None
         else np.ones(np.asarray(Lbol).shape, dtype=bool)
     )
-    _validate_solved_state(Lbol, Teff, Rph, photosphere_valid if transport is not None else None)
+    _validate_solved_state(
+        Lbol, Teff, Rph, photosphere_valid if transport is not None else None,
+        allow_dark=model in _CSM_MODELS,
+    )
     t_days = _t_grid_days_from_ts(t_s, z=z)
     if transport is not None:
         Lphotospheric = np.asarray(transport.Lphotospheric, float)
@@ -1057,16 +1062,17 @@ def predict_bol(
         Teff,
         Rph,
         None if transport is None else transport.photosphere_valid,
+        allow_dark=model in _CSM_MODELS,
     )
     t_grid_days = _t_grid_days_from_ts(t_s, z=z)
 
-    # Lbol is strictly positive; log10 interpolation is more stable.
     return interp_fit(
         t_grid_days,
         np.asarray(Lbol, float),
         np.asarray(t_days, float),
         yscale="log10",
         fill=interp_fill,
+        preserve_zero=model in _CSM_MODELS,
     )
 
 
@@ -1133,8 +1139,11 @@ def lightcurve_multiband(
         Teff,
         Rph,
         None if transport is None else transport.photosphere_valid,
+        allow_dark=model in _CSM_MODELS,
     )
     t_days = _t_grid_days_from_ts(t_s, z=z)
+    if model in _CSM_MODELS and type(sed) is BlackbodySED:
+        sed = replace(sed, allow_zero_flux=True)
     y_grid = _evaluate_multiband_solved_state(
         model=model,
         model_vector=model_vector,
@@ -1226,8 +1235,11 @@ def predict_multiband(
         Teff,
         Rph,
         None if transport is None else transport.photosphere_valid,
+        allow_dark=model in _CSM_MODELS,
     )
     t_grid_days = _t_grid_days_from_ts(t_s, z=z)
+    if model in _CSM_MODELS and type(sed) is BlackbodySED:
+        sed = replace(sed, allow_zero_flux=True)
     y_grid = _evaluate_multiband_solved_state(
         model=model,
         model_vector=model_vector,
@@ -1256,6 +1268,7 @@ def predict_multiband(
             t_days[idx],
             yscale=itp_yscale,
             fill=interp_fill,
+            preserve_zero=model in _CSM_MODELS,
         )
     return out
 
@@ -1997,7 +2010,7 @@ def _split_fit_model_kwargs(
     for key in ("Nx", "Ny"):
         if key in mk:
             solver_kwargs[key] = mk.pop(key)
-    if solver_kwargs or canonical_model_name(model, warn_legacy=False) in CSM_NI_MODELS:
+    if solver_kwargs or canonical_model_name(model, warn_legacy=False) in CSM_NI_MODELS | {"csm"}:
         mk["solver_kwargs"] = _resolve_solver_kwargs(solver_kwargs, model=model)
 
     return mk, fill

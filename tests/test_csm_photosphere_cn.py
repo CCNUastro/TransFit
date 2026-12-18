@@ -309,12 +309,12 @@ def test_csm_time_grid_remains_strict_after_scaling_to_physical_seconds():
     ],
 )
 def test_numba_shock_source_history_matches_python_reference(kernel_kwargs):
-    result = CSMModel().calculate_light_curve(
+    result = CSMModel()._calculate_variant(
         THETA,
         Nx=30,
         Ny=80,
         t_max_days=40.0,
-        return_full=True,
+        solver_mode="volume_source", return_full=True,
         **kernel_kwargs,
     )
     params = result["params"]
@@ -371,23 +371,23 @@ def test_numba_shock_source_history_matches_python_reference(kernel_kwargs):
 
 def test_reverse_shock_switch_uses_forward_shock_timing_and_deposition():
     model = CSMModel()
-    default = model.calculate_light_curve(
-        THETA, Nx=30, Ny=200, t_max_days=40.0, return_full=True
+    default = model._calculate_variant(
+        THETA, Nx=30, Ny=200, t_max_days=40.0, solver_mode="volume_source", return_full=True
     )
-    explicit_off = model.calculate_light_curve(
+    explicit_off = model._calculate_variant(
         THETA,
         Nx=30,
         Ny=200,
         t_max_days=40.0,
-        return_full=True,
+        solver_mode="volume_source", return_full=True,
         reverse_shock=False,
     )
-    enabled = model.calculate_light_curve(
+    enabled = model._calculate_variant(
         THETA,
         Nx=30,
         Ny=200,
         t_max_days=40.0,
-        return_full=True,
+        solver_mode="volume_source", return_full=True,
         reverse_shock=True,
     )
 
@@ -439,12 +439,12 @@ def test_reverse_shock_switch_uses_forward_shock_timing_and_deposition():
 
 
 def test_tau_photosphere_and_radiative_phases_retain_diffusion_cooling():
-    result = CSMModel().calculate_light_curve(
+    result = CSMModel()._calculate_variant(
         THETA,
         Nx=30,
         Ny=500,
         t_max_days=40.0,
-        return_full=True,
+        solver_mode="volume_source", return_full=True,
     )
     scales = result["scales"]
     params = result["params"]
@@ -505,12 +505,12 @@ def test_tau_photosphere_and_radiative_phases_retain_diffusion_cooling():
 
 def test_full_csm_grid_tracks_photosphere_shock_and_cooling_surfaces():
     theta = (5.0, 1.0, 1.0, 50_000.0, 0.2, 2.0, 1.0, 5_000.0)
-    result = CSMModel().calculate_light_curve(
+    result = CSMModel()._calculate_variant(
         theta,
         Nx=100,
         Ny=1000,
         t_max_days=150.0,
-        return_full=True,
+        solver_mode="volume_source", return_full=True,
     )
     params = result["params"]
     scales = result["scales"]
@@ -566,13 +566,14 @@ def test_full_csm_grid_tracks_photosphere_shock_and_cooling_surfaces():
     assert np.max(relative_steps) < 0.01
 
 
-def test_csm_nx100_ny1000_is_stable_against_twofold_refinement():
+@pytest.mark.parametrize("solver", [{}, {"solver_mode": "volume_source"}])
+def test_csm_nx100_ny1000_is_stable_against_twofold_refinement(solver):
     model = CSMModel()
-    baseline = model.calculate_light_curve(
-        THETA, Nx=100, Ny=1000, t_max_days=40.0, return_full=True
+    baseline = model._calculate_variant(
+        THETA, Nx=100, Ny=1000, t_max_days=40.0, return_full=True, **solver
     )
-    refined = model.calculate_light_curve(
-        THETA, Nx=200, Ny=2000, t_max_days=40.0, return_full=True
+    refined = model._calculate_variant(
+        THETA, Nx=200, Ny=2000, t_max_days=40.0, return_full=True, **solver
     )
     baseline_on_refined = np.interp(
         refined["t_day"], baseline["t_day"], baseline["L_bol"]

@@ -4,6 +4,7 @@
 import numpy as np
 import numba
 from scipy.integrate import solve_ivp
+from transfit import constants
 from transfit.exceptions import NonPhysicalModelError
 from .nickel import (
     _BPL_Q_T,
@@ -17,7 +18,7 @@ from .nickel import (
 try:
     from transfit.modules.interp import interp_fit
 except ImportError:
-    def interp_fit(x_grid, y_grid, x_obs, yscale="linear", fill="edge"):
+    def interp_fit(x_grid, y_grid, x_obs, yscale="linear", fill="edge", preserve_zero=False):
         x_grid = np.asarray(x_grid, dtype=float)
         y_grid = np.asarray(y_grid, dtype=float)
         x_obs = np.asarray(x_obs, dtype=float)
@@ -30,6 +31,9 @@ except ImportError:
                 left=np.log10(y_safe[0]),
                 right=np.log10(y_safe[-1]),
             )
+            if preserve_zero and np.any(y_grid == 0.0):
+                touches_zero = np.interp(x_obs, x_grid, (y_grid == 0.0).astype(float)) > 0.0
+                out = np.where(touches_zero, np.interp(x_obs, x_grid, y_grid), out)
         else:
             out = np.interp(x_obs, x_grid, y_grid, left=y_grid[0], right=y_grid[-1])
         return float(out) if np.ndim(x_obs) == 0 else out
@@ -43,6 +47,9 @@ M_SUN = 1.98847e33
 R_SUN = 6.957e10
 SIGMA_SB = 5.670374419e-5
 
+DEFAULT_NX = 100
+DEFAULT_NY = 1000
+DEFAULT_CSM_SOLVER = "conservative_source"
 DEFAULT_R_CSM_IN_RSUN = 100.0
 DEFAULT_EJECTA_N = 10.0
 DEFAULT_EJECTA_DELTA = 0.0
@@ -236,12 +243,17 @@ def _compute_csm_scales(p):
     tau_in = p["kappa"] * rho_0 * p["R_in"]
     tau_total = tau_in * _integral_power_law(1.0, x_max, -p["s"])
     if p["photosphere_mode"] == "tau":
-        x_diff_max, tau_total = _find_photosphere_x(p, rho_0)
+        if p.get("fld", False) and tau_total <= (2./3.)*(1.+1.e-12):
+            # No photosphere in this wind. Track the shock as an effective
+            # emitting radius from first contact without changing transport.
+            x_diff_max = 1.
+        else:
+            x_diff_max, tau_total = _find_photosphere_x(p, rho_0)
     else:
         x_diff_max = x_max
     R_diff = p["R_in"] * x_diff_max
-    # The PDE always covers the complete CSM.  In tau mode R_diff is an
-    # internal luminosity/photosphere diagnostic, not the numerical boundary.
+    # These Robin coefficients are used only by the ordinary diffusion solvers.
+    # R_diff only locates the optical-depth diagnostic.
     photosphere_tau = 2.0 / 3.0 if p["photosphere_mode"] == "tau" else 0.0
     boundary_tau = 0.0
     eddington_extrapolation_tau = boundary_tau + 2.0 / 3.0
@@ -273,12 +285,22 @@ def _compute_csm_scales(p):
             "exponential": (_EXPONENTIAL_EJECTA, _EXPONENTIAL_Q_E),
             "uniform": (_UNIFORM_EJECTA, 1.0),
         }[profile]
-        mass_moment, energy_moment = (
-            _q_profile_moment(
-                _PROFILE_Q_MIN, _PROFILE_Q_MAX, order, profile, p["delta_inner"], p["n"]
+        if profile == "broken_power_law" and p["delta_inner"] > 1.:
+            # Standalone CSM priors permit steeper inner slopes than the
+            # Nickel engine. Normalize them on the same finite interval.
+            mass_moment, energy_moment = (
+                w_tr**p["delta_inner"]*_integral_power_law(
+                    _PROFILE_Q_MIN, w_tr, order-p["delta_inner"])
+                + w_tr**p["n"]*_integral_power_law(w_tr, _PROFILE_Q_MAX, order-p["n"])
+                for order in (2, 4)
             )
-            for order in (2, 4)
-        )
+        else:
+            mass_moment, energy_moment = (
+                _q_profile_moment(
+                    _PROFILE_Q_MIN, _PROFILE_Q_MAX, order, profile, p["delta_inner"], p["n"]
+                )
+                for order in (2, 4)
+            )
         rho_at_contact, v_max, _ = _finite_profile_scales(
             p["M_ej"], p["E_sn"], p["R_in"], _PROFILE_Q_MAX, mass_moment, energy_moment
         )
@@ -353,7 +375,7 @@ def _f_rho_ej(x, y_sh, p, scales):
 
 def _shock_rhs(y_sh, state, p, scales):
     x_sh, z, w = state
-    z_eff = max(float(z), 1.0e-12)
+    z_eff = np.maximum(z, 1.0e-12)
     rel_speed = x_sh / y_sh - w
     f_ej = _f_rho_ej(x_sh, y_sh, p, scales)
 
@@ -594,6 +616,26 @@ def _solve_shock_ode_numba_arrays(
     return status, used + 1, x_values, y_values, z_values, w_values
 
 
+def _finite_shock_params(p, *, pure_csm):
+    """Use the same finite ejecta and negligible seed for both transport models."""
+    if pure_csm:
+        p = dict(p, M_ej=p["M_ej"]*constants.M_SUN/M_SUN,
+                 M_csm=p["M_csm"]*constants.M_SUN/M_SUN,
+                 R_in=p["R_in"]*constants.R_SUN/R_SUN,
+                 R_csm=p["R_csm"]*constants.R_SUN/R_SUN,
+                 density_profile="broken_power_law")
+    # Start from ram-pressure balance with <= 1e-8 ejecta mass in the
+    # numerical seed. The historical fixed dimensionless seed can itself
+    # carry appreciable energy in a massive or very narrow wind.
+    moment = _integral_power_law(1.0, p["x_max"], 2.0 - p["s"])
+    return dict(
+        p,
+        shell_initial_z=min(1.0e-6, 1.0e-8 * moment * p["M_ej"] / p["M_csm"]),
+        rtol_ode=min(p["rtol_ode"], 1.0e-9),
+        atol_ode=min(p["atol_ode"], 1.0e-11),
+    )
+
+
 def _shock_initial_state(p, scales):
     if scales["ejecta_kind"] == _LEGACY_EJECTA:
         return 0.9999, 1.0e-3, 0.999
@@ -602,7 +644,7 @@ def _shock_initial_state(p, scales):
     rho_ej = scales["rho_ej_tr"] * _f_rho_ej(1.0, 1.0, p, scales)
     sqrt_ej = np.sqrt(rho_ej)
     sqrt_csm = np.sqrt(scales["rho_0"])
-    return 1.0, 1.0e-3, float(sqrt_ej / (sqrt_ej + sqrt_csm))
+    return 1.0, p.get("shell_initial_z", 1.0e-3), float(sqrt_ej / (sqrt_ej + sqrt_csm))
 
 
 def _solve_shock_ode_numba(p):
@@ -1005,6 +1047,7 @@ def _precompute_sources_numba(
     eps_rs,
     ejecta_kind,
     nickel_power,
+    power_only=False,
 ):
     """Build the complete shock source history without Python time loops."""
     n_times = x_sh.size
@@ -1012,7 +1055,7 @@ def _precompute_sources_numba(
     n_cells = n_points - 1
     dx = x_grid[1] - x_grid[0]
 
-    shock_source = np.zeros((n_times, n_points), dtype=np.float64)
+    shock_source = np.zeros((n_times, 0 if power_only else n_points), dtype=np.float64)
     A_sh = np.zeros(n_times, dtype=np.float64)
     A_forward = np.zeros(n_times, dtype=np.float64)
     A_reverse = np.zeros(n_times, dtype=np.float64)
@@ -1056,6 +1099,8 @@ def _precompute_sources_numba(
         L_forward_shock_raw[i] = dimensional_factor * forward_amplitude
         L_reverse_shock_raw[i] = dimensional_factor * reverse_amplitude
         L_sh_heat_raw[i] = dimensional_factor * amplitude
+        if power_only:
+            continue
         if nickel_power is not None:
             # Convert ejecta luminosity to amplitude for the same deposition kernel.
             amplitude += nickel_power[i] / dimensional_factor
@@ -1154,6 +1199,7 @@ def _precompute_sources(
     source_x=None,
     *,
     nickel_power=None,
+    power_only=False,
 ):
     n_times = np.asarray(y_grid).size
     if not (
@@ -1200,6 +1246,7 @@ def _precompute_sources(
         float(p.get("eps_rs", p["eps_sh"])),
         int(scales.get("ejecta_kind", _LEGACY_EJECTA)),
         nickel_power,
+        power_only,
     )
 
     return {
@@ -1348,6 +1395,9 @@ def _fast_cooling_pde_loop(
     Lfac,
     store_history,
     first_midpoint=None,
+    implicit_steps=None,
+    energy_trace=None,
+    replay_steps=False,
 ):
     """Solve post-CSM diffusion with the homologous PdV loss integrated exactly.
 
@@ -1369,7 +1419,10 @@ def _fast_cooling_pde_loop(
     is ``u0*e``.
 
     ``first_midpoint`` can record the e profile after the first Rannacher half
-    step for discrete energy accounting.
+    step for discrete energy accounting. With ``energy_trace=(weights, output)``
+    integrate energy at every step without storing a grid history. Supplying
+    ``implicit_steps`` enables and records backward Euler retries for negative
+    states. Diagnostics may replay that mask to keep the time scheme fixed.
     """
     n_times = expansion_vals.size
     n_pts = initial_energy.size
@@ -1379,6 +1432,9 @@ def _fast_cooling_pde_loop(
     u_next = np.zeros(n_pts, dtype=np.float64)
     L_bol = np.zeros(n_times, dtype=np.float64)
     L_bol[0] = Lfac * (u_now[n_pts - 2] - u_now[n_pts - 1])
+    if energy_trace is not None:
+        weights, energy = energy_trace
+        energy[0] = np.dot(u_now[1:-1], weights) / expansion_vals[0]
 
     if store_history:
         e_hist = np.zeros((n_times, n_pts), dtype=np.float64)
@@ -1438,6 +1494,8 @@ def _fast_cooling_pde_loop(
             u_now, u_next = u_next, u_now
 
         L_bol[1] = Lfac * (u_now[n_pts - 2] - u_now[n_pts - 1])
+        if energy_trace is not None:
+            energy[1] = np.dot(u_now[1:-1], weights) / expansion_finish
         if store_history:
             e_hist[1, :] = u_now / expansion_finish ** 4
 
@@ -1475,7 +1533,21 @@ def _fast_cooling_pde_loop(
         b_diag[n_pts - 1] = 1.0 + beta / dx
 
         thomas_algorithm(a, b_diag, c_up, rhs, c_prime, d_prime, u_next)
+        # Retry a negative CN state with a conservative backward Euler step.
+        if implicit_steps is not None and (
+            implicit_steps[n-1] if replay_steps else np.min(u_next) < 0.
+        ):
+            implicit_steps[n-1] = True
+            for i in range(n_inner):
+                idx = i + 1
+                a[idx] *= 2.
+                c_up[idx] *= 2.
+                b_diag[idx] = 1. - a[idx] - c_up[idx]
+                rhs[idx] = u_now[idx]
+            thomas_algorithm(a, b_diag, c_up, rhs, c_prime, d_prime, u_next)
         L_bol[n] = Lfac * (u_next[n_pts - 2] - u_next[n_pts - 1])
+        if energy_trace is not None:
+            energy[n] = np.dot(u_next[1:-1], weights) / expansion_new
         if store_history:
             e_hist[n, :] = u_next / expansion_new ** 4
 
@@ -1557,6 +1629,29 @@ def _photosphere(L_bol, expansion_factor, x_sh, radiative_phase_code, p, scales)
     return T_eff, R_ph, R_out
 
 
+def normalize_boundary_buffer_fraction(value):
+    """Fraction of the original radial width retained at shock exit."""
+    fraction = float(value)
+    if not 0.0 < fraction <= 1.0:
+        raise ValueError("boundary_buffer_fraction must be in (0, 1].")
+    return fraction
+
+
+def normalize_cooling_mapping(mode, value):
+    if value is None:
+        return "mass_matched"
+    if mode != "moving_remap" or value not in ("mass_matched", "overlap"):
+        raise ValueError("cooling_mapping requires moving_remap and 'mass_matched' or 'overlap'.")
+    return value
+
+
+def normalize_csm_solver_mode(value):
+    mode = str(value).strip().lower()
+    if mode not in {"volume_source", "conservative_source", "fld", "moving_shell", "moving_boundary", "moving_remap"}:
+        raise ValueError("CSM solver_mode must be 'volume_source', 'conservative_source', 'fld', 'moving_shell', 'moving_boundary' or 'moving_remap'.")
+    return mode
+
+
 class CSMModel:
     """
     Pure CSM-interaction light-curve model.
@@ -1619,8 +1714,9 @@ class CSMModel:
         shock_kernel_width_Rsun=0.0,
         photosphere_mode="tau",
         reverse_shock=False,
+        solver_mode=DEFAULT_CSM_SOLVER,
     ):
-        return _build_params(
+        p = _build_params(
             theta,
             Nx,
             Ny,
@@ -1639,9 +1735,56 @@ class CSMModel:
             photosphere_mode,
             reverse_shock,
         )
+        if solver_mode == "fld":
+            p["fld"] = True
+        if solver_mode in {"conservative_source", "fld", "moving_shell"}:
+            return _finite_shock_params(p, pure_csm=True)
+        return p
 
-    def calculate_light_curve(self, theta, Nx=140, Ny=1000, t_max_days=150.0, return_full=False, **kwargs):
-        p = self._params_from_theta(theta, Nx, Ny, t_max_days, **kwargs)
+    def calculate_light_curve(
+        self, theta, Nx=DEFAULT_NX, Ny=DEFAULT_NY, t_max_days=150.0, return_full=False, *,
+        store_history=False, **kwargs,
+    ):
+        """Conservative moving heat source with direct profile cooling."""
+        from .csm_conservative import solve_source
+
+        p = self._params_from_theta(theta, Nx, Ny, t_max_days,
+                                    solver_mode=DEFAULT_CSM_SOLVER, **kwargs)
+        return solve_source(p, theta, return_full, store_history=store_history)
+
+    def _calculate_variant(
+        self, theta, Nx=DEFAULT_NX, Ny=DEFAULT_NY, t_max_days=150.0, return_full=False, *,
+        solver_mode=DEFAULT_CSM_SOLVER, boundary_buffer_fraction=None, cooling_mapping=None, store_history=False, **kwargs,
+    ):
+        """Internal comparisons only. Production curves use calculate_light_curve."""
+        mode = normalize_csm_solver_mode(solver_mode)
+        mapping = normalize_cooling_mapping(mode, cooling_mapping)
+        p = self._params_from_theta(theta, Nx, Ny, t_max_days, solver_mode=mode, **kwargs)
+        if mode == "moving_boundary":
+            from .csm_moving_boundary import solve_moving_boundary
+
+            return solve_moving_boundary(
+                p, theta, return_full, store_history=store_history,
+                buffer_fraction=normalize_boundary_buffer_fraction(
+                    0.01 if boundary_buffer_fraction is None else boundary_buffer_fraction
+                ),
+            )
+        if boundary_buffer_fraction is not None:
+            raise ValueError("boundary_buffer_fraction requires solver_mode='moving_boundary'.")
+        if mode == "moving_shell":
+            from .csm_shell import solve_shell
+
+            return solve_shell(p, theta, return_full, store_history=store_history)
+        if mode in {"conservative_source", "fld"}:
+            from .csm_conservative import solve_source
+
+            return solve_source(p, theta, return_full, store_history=store_history)
+        if mode == "moving_remap":
+            from .csm_remap import solve_remap
+
+            return solve_remap(p, theta, return_full, store_history=store_history, cooling_mapping=mapping)
+        if store_history:
+            raise ValueError("The volume-source history is included with return_full=True.")
         return self._solve_light_curve(p, theta, return_full)
 
     @staticmethod
@@ -1859,6 +2002,7 @@ class CSMModel:
         if return_full:
             result = {
                 "theta": tuple(theta),
+                "solver_mode": "volume_source",
                 "params": p,
                 "scales": scales,
                 "t_s": t_s_out,
@@ -1933,24 +2077,26 @@ class CSMModel:
         return t_s_out, L_bol_out, T_eff_out, R_ph_out
 
     def calculate_shock_diagnostics(
-        self, theta, Nx=140, Ny=1000, t_max_days=150.0, **kwargs
+        self, theta, Nx=DEFAULT_NX, Ny=DEFAULT_NY, t_max_days=150.0, **kwargs,
     ):
         """Return shock and optical-depth diagnostics without solving diffusion."""
-        p = self._params_from_theta(theta, Nx, Ny, t_max_days, **kwargs)
+        p = self._params_from_theta(theta, Nx, Ny, t_max_days,
+                                    solver_mode=DEFAULT_CSM_SOLVER, **kwargs)
         shock = _solve_shock_ode(p)
         scales = shock["scales"]
+        radius_unit = constants.R_SUN if "density_profile" in p else R_SUN
         return {
             "tau_total": float(scales["tau_total"]),
             "x_ph": float(scales["x_diff_max"]),
-            "R_ph_Rsun": float(scales["R_diff"] / R_SUN),
-            "R_csm_out_Rsun": float(p["R_csm"] / R_SUN),
+            "R_ph_Rsun": float(scales["R_diff"] / radius_unit),
+            "R_csm_out_Rsun": float(p["R_csm"] / radius_unit),
             "diffusion_boundary_crossing_day": float(shock["t_diff_end_days"]),
             "shock_end_day": float(shock["t_end_days"]),
             "reverse_shock": bool(p["reverse_shock"]),
             "v_ej_mean_km_s": float(scales["v_ej_mean"] / 1.0e5),
         }
 
-    def calculate_dynamics(self, theta, Nx=140, Ny=1000, t_max_days=150.0, **kwargs):
+    def calculate_dynamics(self, theta, Nx=DEFAULT_NX, Ny=DEFAULT_NY, t_max_days=150.0, **kwargs):
         result = self.calculate_light_curve(theta, Nx=Nx, Ny=Ny, t_max_days=t_max_days, return_full=True, **kwargs)
         return result["t_s"], result["v_sh"], result["L_sh_heat"]
 
@@ -1960,8 +2106,9 @@ class CSMModel:
         t_obs_grid_days = (t_s * (1.0 + z)) / DAY
         return interp_fit(
             t_obs_grid_days,
-            np.maximum(np.asarray(L_series, dtype=float), 1.0e-300),
+            np.asarray(L_series, dtype=float),
             t_obs_days,
             yscale="log10",
             fill="edge",
+            preserve_zero=True,
         )

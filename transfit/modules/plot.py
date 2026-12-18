@@ -185,6 +185,18 @@ def _get_model_name(loaded: Dict[str, Any], fallback: Optional[str] = None) -> s
     raise ValueError("Cannot determine model name; pass model=... to fit_*().")
 
 
+def _plot_model_options(loaded, model_name, override):
+    """Use the same forward calculation for fit plots and predictions."""
+    saved = (loaded.get("meta") or {}).get("model_kwargs") or {}
+    options = dict(saved if override is None else override)
+    if (options.get("solver_kwargs") or {}).get("solver_mode") == "conservative_source":
+        solver = dict(options["solver_kwargs"])
+        solver.pop("solver_mode")
+        options["solver_kwargs"] = solver
+    options.pop("interp_fill", None)
+    return options
+
+
 def _plot_sed_from_meta(loaded: Dict[str, Any]):
     meta = dict(loaded.get("meta", {}) or {})
     config = meta.get("sed_config")
@@ -558,12 +570,6 @@ def fit_bol(
     loaded = _to_loaded(res)
     data = _apply_data_filter(data)
 
-    # default model_kwargs: use saved meta if exists
-    mk_saved = dict((loaded.get("meta", {}) or {}).get("model_kwargs", {}) or {})
-    model_kwargs = dict(mk_saved if model_kwargs is None else model_kwargs)
-    # Keep interpolation behavior controlled by `interp_fill_model`.
-    model_kwargs.pop("interp_fill", None)
-
     ctx_dict = loaded.get("ctx", {}) or {}
     if ctx_dict:
         z, _, _, y_kind, _, _ = _forward_inputs_from_ctx_dict(ctx_dict)
@@ -573,6 +579,7 @@ def fit_bol(
     y_kind = str(y_kind).lower()  # usually irrelevant for bol, but keep for label
 
     model_name = _get_model_name(loaded, fallback=model)
+    model_kwargs = _plot_model_options(loaded, model_name, model_kwargs)
 
     samples = np.asarray(loaded["samples"], float)
     logp = loaded.get("log_prob", None)
@@ -730,12 +737,6 @@ def fit_multiband(
     loaded = _to_loaded(res)
     data = _apply_data_filter(data)
 
-    # default model_kwargs: use saved meta if exists
-    mk_saved = dict((loaded.get("meta", {}) or {}).get("model_kwargs", {}) or {})
-    model_kwargs = dict(mk_saved if model_kwargs is None else model_kwargs)
-    # Keep interpolation behavior controlled by `interp_fill_model`.
-    model_kwargs.pop("interp_fill", None)
-
     ctx_dict = loaded.get("ctx", {}) or {}
     if ctx_dict:
         z, distance_modulus, filters, y_kind, mag_system, extinction = _forward_inputs_from_ctx_dict(ctx_dict)
@@ -745,6 +746,7 @@ def fit_multiband(
     y_kind = str(y_kind).lower()
     mag_system = str(mag_system).lower()
     model_name = _get_model_name(loaded, fallback=model)
+    model_kwargs = _plot_model_options(loaded, model_name, model_kwargs)
     plot_sed = sed if sed is not None else _plot_sed_from_meta(loaded)
 
     samples = np.asarray(loaded["samples"], float)

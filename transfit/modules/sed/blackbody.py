@@ -28,6 +28,7 @@ class BlackbodySED:
     """
     Tmin: float = 1.0   # K, avoid divide-by-zero
     Rmin: float = 1.0   # cm
+    allow_zero_flux: bool = False
 
     def planck_Bnu(self, nu_hz: np.ndarray, T_K: np.ndarray) -> np.ndarray:
         """
@@ -77,7 +78,8 @@ class BlackbodySED:
         nu_rest = np.asarray(nu_obs_hz, dtype=float) * zp1
         Lnu = self.lnu(nu_rest, Teff_K, R_cm)
         Fnu = (zp1 * Lnu) / (4.0 * PI * (DL_cm**2))
-        return np.where(Fnu > 0.0, Fnu, np.nan)
+        valid = Fnu >= 0.0 if self.allow_zero_flux else Fnu > 0.0
+        return np.where(valid, Fnu, np.nan)
 
     def abmag(
         self,

@@ -5,8 +5,8 @@ from scipy.integrate import quad
 import transfit as tf
 import transfit.api as api
 from transfit.constants import DAY, M_SUN, PI, R_SUN
-from transfit.models import csm
-from transfit.models.csm import CSMModel, SIGMA_SB, _compute_csm_scales, _f_rho_ej
+from transfit.models.csm_conservative import solve_source
+from transfit.models.csm import SIGMA_SB, _compute_csm_scales, _f_rho_ej
 from transfit.models.csm_ni import CSMNiModel
 from transfit.models.ia_csm import IaCSMModel
 from transfit.models.nickel import NickelModel
@@ -114,33 +114,16 @@ def test_combined_model_has_no_photosphere_mode_option(model):
         )
 
 
-def test_nickel_follows_shock_deposition_then_bypasses_csm_cooling(monkeypatch):
-    original = csm._fast_cooling_pde_loop
-    original_interaction = csm._fast_pde_loop
-    cooling_runs = []
-    interaction_sources = []
-
-    def record_interaction(*args):
-        interaction_sources.append(args[3])
-        return original_interaction(*args)
-
-    def record_cooling(*args, **kwargs):
-        luminosity, history = original(*args, **kwargs)
-        cooling_runs.append((args[3], luminosity, history))
-        return luminosity, history
-
-    monkeypatch.setattr(csm, "_fast_pde_loop", record_interaction)
-    monkeypatch.setattr(csm, "_fast_cooling_pde_loop", record_cooling)
+def test_nickel_follows_shock_deposition_then_bypasses_csm_cooling():
     state = IaCSMModel().calculate_light_curve(
-        THETA, **OPTIONS, t_max_days=60., return_full=True,
+        THETA, **OPTIONS, t_max_days=60., return_full=True, store_history=True,
     )
-    initial_profile, cooling, history = cooling_runs[0]
     exit_index = np.flatnonzero(state["shock_active"])[-1]
     assert state["t_day"][exit_index] == state["shock_end_day"]
+    initial_profile = state["interaction_e_hist"][-1]
     assert np.ptp(initial_profile) > 0.
-    np.testing.assert_array_equal(initial_profile, state["e_hist"][exit_index])
-    np.testing.assert_array_equal(initial_profile, state["e_at_exit"])
-    np.testing.assert_array_equal(history, state["e_hist"][exit_index:])
+    np.testing.assert_array_equal(initial_profile, state["cooling_e_hist"][0])
+    np.testing.assert_array_equal(initial_profile, state["exit_profile"]["e"])
     before_exit = slice(None, exit_index + 1)
     after_exit = slice(exit_index + 1, None)
     ni = state["L_ni_ejecta"]
@@ -152,18 +135,13 @@ def test_nickel_follows_shock_deposition_then_bypasses_csm_cooling(monkeypatch):
     np.testing.assert_array_equal(
         state["E_injected"][after_exit], state["E_injected"][exit_index],
     )
-    np.testing.assert_allclose(
-        state["L_bol"][after_exit], np.maximum(cooling[1:], 0.) + ni[after_exit], rtol=2e-14,
-    )
-    np.testing.assert_array_equal(
-        state["L_bol"][before_exit],
-        np.maximum(state["L_bol_diffusion"][before_exit], 1.e-300),
-    )
-
-    CSMModel._solve_light_curve(state["params"], THETA, False, initial_ejecta_radius=.01 * R_SUN)
-    combined_source, shock_source = interaction_sources
-    multiplier = 1. + ni[before_exit] / state["L_sh_heat"][before_exit]
-    np.testing.assert_allclose(combined_source[1:], shock_source[1:] * multiplier[:, None])
+    np.testing.assert_array_equal(state["L_bol"], np.maximum(state["L_bol_diffusion"], 0.) + state["L_ni_direct"])
+    dt = np.diff(np.r_[state["initial_time_s"], state["t_s"]])
+    np.testing.assert_allclose(state["dE_ni_injected"][1:exit_index+1],
+        .5*(ni[:exit_index]+ni[1:exit_index+1])*dt[1:exit_index+1], rtol=1.e-8)
+    pure = solve_source(state["params"], THETA, True, initial_ejecta_radius=.01*R_SUN)
+    np.testing.assert_allclose(state["E_injected"], pure["E_heat"] +
+                               np.cumsum(state["dE_ni_injected"]), rtol=1.e-12)
 
     times, luminosity, temperature, radius = IaCSMModel().calculate_light_curve(
         THETA, **OPTIONS, t_max_days=60.,
@@ -182,11 +160,10 @@ def test_combined_model_matches_pure_csm_with_matched_inputs_and_zero_nickel():
     params = combined["params"]
     # Match the CSM profile, dynamics, and time origin before comparing the
     # zero-input limit with the unforced pure CSM transport path.
-    pure = CSMModel()._solve_light_curve(params, theta, True, initial_ejecta_radius=.01 * R_SUN)
+    pure = solve_source(params, theta, True, initial_ejecta_radius=.01 * R_SUN)
     assert np.all(combined["L_ni_ejecta"] == 0.)
-    for field in ("t_s", "e_hist", "shock_source_x", "luminosity_x", "T_eff", "R_ph", "R_out"):
+    for field in ("t_s", "E_rad", "luminosity_x", "T_eff", "R_ph", "R_out", "L_bol"):
         np.testing.assert_array_equal(combined[field], pure[field])
-    np.testing.assert_array_equal(combined["L_bol"], np.maximum(pure["L_bol"], 1.e-300))
 
 
 def test_public_fit_enforces_main_branch_nickel_mass_coordinate(monkeypatch):

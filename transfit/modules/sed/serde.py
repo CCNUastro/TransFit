@@ -32,6 +32,7 @@ def sed_to_dict(sed) -> Dict[str, Any]:
             "params": {
                 "Tmin": float(sed.Tmin),
                 "Rmin": float(sed.Rmin),
+                **({"allow_zero_flux": True} if sed.allow_zero_flux else {}),
             },
         }
     return {

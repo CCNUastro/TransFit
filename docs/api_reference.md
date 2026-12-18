@@ -549,22 +549,62 @@ the heating source; it does not change the thin-shell dynamics. With
 `return_full=True`, `L_forward_shock` and `L_reverse_shock` provide the two
 instantaneous heating powers separately.
 
-In the default CSM `"tau"` mode, the PDE grid always covers the complete CSM
-from `R_csm_in` to `R_csm_out`; the radius with outward optical depth `tau=2/3`
-is an internal photosphere, not the numerical outer boundary. Before the
-forward shock reaches it, the reported luminosity is the outward diffusive flux
-at that fixed photosphere. The emitting radius and flux-evaluation surface then
-follow the forward shock until CSM exit. The numerical shock source is deposited
-one `Nx=100` reference cell (1% of the full CSM width) downstream, leaving a
-source-free buffer in which the local outward flux is measured at the physical
-shock surface. After exit, shock heating is switched off and the complete
-full-CSM radiation-energy profile is handed to a separate
-source-free cooling solve. Its Rannacher-started Crank--Nicolson equation
-includes the homologous adiabatic loss `-4 (d ln a/dy) e` for the dimensionless
-energy density `e=E_rad/u0`, applied exactly through the integrating factor
-`q=a^4 e`. The cooling luminosity is evaluated at the expanding CSM outer
-boundary and is not replaced by an imposed power law. The time grid explicitly
-includes both physical transition times.
+#### Shared conservative moving source
+
+`csm`, `csm+ni` and `ia_csm` share one solver for bolometric and multiband
+curves, predictions and fits. Remove `solver_mode`, `boundary_buffer_fraction`
+and `cooling_mapping` from public calls. Reproduce historical fits that used
+other algorithms with their original version. Pure CSM fixes the inner radius
+at $100 R_\odot$. Models with nickel take `R_csm_in` as input.
+
+All three use ram-pressure balance at first contact and a numerical seed shell
+mass of at most $10^{-8}M_{\rm ej}$. During interaction the original CSM density
+is fixed. The model neglects compression, advection and expansion work in this
+phase. Heating integrated over the swept mass is shared between adjacent
+cells along the shock path. Radiation diffuses on both sides of the shock
+with a zero-flux inner face. At exit heating stops and the entire stored
+profile cools through expansion, adiabatic work and diffusion.
+
+Both shock heating and the emergent nickel-powered ejecta luminosity enter
+the diffusion grid through shock exit, including after the shock reaches
+the photosphere. Power is evaluated at the shock and deposited 1% of the
+original CSM width behind it, clamped at the inner boundary. This fixed
+offset can delay the peak in compact, massive winds.
+
+In the default `tau` mode the sampling radius and the blackbody radius
+follow the optical-depth 2/3 surface, then the forward shock, then the
+expanding outer edge. The solver interpolates outward face luminosities.
+On coarse cells wider than the offset it starts interpolating to the next
+outward face earlier to keep the source behind the flux sample.
+The pure CSM `outer` option samples the outer boundary throughout.
+
+Bolometric and multiband predictions use
+`L_bol = max(L_bol_diffusion, 0) + L_ni_direct`. Only new ejecta light
+after exit contributes directly. Shock heating is never added directly.
+`L_surface` is the outer-face luminosity used for the grid energy budget.
+The time integral of the local photospheric flux can differ from the
+energy crossing that boundary. Sum `dE_escaped` for the latter, including
+any implicit half steps.
+
+The baseline uses 100 finite volumes clustered toward both edges plus two
+boundary values. With cooling, the 1000 steps split evenly between interaction
+and cooling. An extra photosphere crossing is counted in `extra_steps`.
+Both phases use Crank–Nicolson. A quartic spacing in log time before exit
+and a twelfth-power spacing in elapsed time after exit resolve the rapid
+transition. The first cooling interval uses two backward Euler half steps.
+If a step generates negative energy, repeat it as two backward Euler half steps.
+See `interaction_implicit_retry` and `cooling_implicit_retry` for the retry masks.
+
+With `CSMModel.calculate_light_curve(..., return_full=True)`, check
+`E_heat = E_rad + E_escaped + E_pdv` at each step. Here `E_rad` is stored
+radiation energy and `E_escaped` is cumulative radiated energy. Integrate
+`L_sh_step_average` from `initial_time_s` to recover heating. `L_sh_heat` is
+instantaneous. Add `store_history=True` to inspect the shared exit profile.
+For models with nickel the left side of the balance becomes
+`E_injected = E_heat + cumsum(dE_ni_injected)`. Direct light after exit
+does not enter the CSM energy balance.
+
+#### CSM ejecta structure and fitting parameters
 
 The CSM ejecta structure uses a broken power law with outer index `n` and inner
 index `delta`. Forward calls default to `n=10` and `delta=0` when either value is

@@ -16,6 +16,7 @@ def interp_fit(
     yscale: YScale = "linear",
     fill: FillMode = "edge",
     floor: float = 1e-300,
+    preserve_zero: bool = False,
 ) -> np.ndarray:
     """
     Fitting-friendly 1D interpolator.
@@ -40,6 +41,8 @@ def interp_fit(
           - "raise": raise ValueError out of range
     floor : float
         Minimum positive floor for log10 interpolation.
+    preserve_zero : bool
+        Interpolate linearly on intervals touching zero in an otherwise log grid.
 
     Returns
     -------
@@ -99,6 +102,14 @@ def interp_fit(
     # inverse transform
     if yscale == "log10":
         out = np.power(10.0, out)
+        if preserve_zero and np.any(y2 == 0.0):
+            # A logarithm cannot represent darkness. Keep exact zero epochs
+            # and the requested fill policy, even for an all-zero curve.
+            for i, series in enumerate(y2):
+                touches_zero = np.interp(xq, x, (series == 0.0).astype(float)) > 0.0
+                if fill == "nan":
+                    touches_zero &= (xq >= x[0]) & (xq <= x[-1])
+                out[i] = np.where(touches_zero, np.interp(xq, x, series), out[i])
 
     if squeeze_out:
         return out[0]
