@@ -78,11 +78,11 @@ Set `density_profile` in `solver_kwargs`. The shock dynamics and nickel
 transport use the same ejecta profile. The parameter `s` in `params`
 controls the CSM density profile.
 
-| `density_profile` | Ejecta profile | Default initial radius (solar radii) |
-|---|---|---:|
-| `"bpl"` or `"broken_power_law"` | Broken power law (default). Set the inner and outer indices `delta` and `n` in `params`. | 10 |
-| `"uniform"` | Uniform density | 10 |
-| `"exponential"` or `"exp"` | Exponential | 0.01 |
+| `density_profile` | Ejecta profile |
+|---|---|
+| `"bpl"` or `"broken_power_law"` | Broken power law (default). Set the inner and outer indices `delta` and `n` in `params`. |
+| `"uniform"` | Uniform density |
+| `"exponential"` or `"exp"` | Exponential |
 
 ```python
 def run_csm_ni(profile, **overrides):
@@ -97,8 +97,7 @@ lc_uniform = run_csm_ni("uniform")
 lc_exp = run_csm_ni("exponential")
 ```
 
-To isolate the effect of the density profile, add the same `"nickel_R0": 0.01`
-to `solver_kwargs` for all runs. For fits, use
+For fits, use
 `model_kwargs={"solver_kwargs": {"density_profile": "uniform"}}`.
 
 #### Run Ia-CSM

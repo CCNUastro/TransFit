@@ -69,11 +69,11 @@ t_days, L_bol = lc.t_days, lc.Lbol
 在 `solver_kwargs` 中设置 `density_profile`。激波动力学和 Ni 辐射输运共用这一轮廓。
 `params` 中的 `s` 控制 CSM 密度分布。
 
-| `density_profile` | 抛射物密度轮廓 | 默认初始半径（太阳半径） |
-|---|---|---:|
-| `"bpl"` 或 `"broken_power_law"` | 双幂律（默认），在 `params` 中用 `delta` 和 `n` 调整内外层指数 | 10 |
-| `"uniform"` | 均匀密度 | 10 |
-| `"exponential"` 或 `"exp"` | 指数分布 | 0.01 |
+| `density_profile` | 抛射物密度轮廓 |
+|---|---|
+| `"bpl"` 或 `"broken_power_law"` | 双幂律（默认），在 `params` 中用 `delta` 和 `n` 调整内外层指数 |
+| `"uniform"` | 均匀密度 |
+| `"exponential"` 或 `"exp"` | 指数分布 |
 
 ```python
 def run_csm_ni(profile, **overrides):
@@ -88,7 +88,6 @@ lc_uniform = run_csm_ni("uniform")
 lc_exp = run_csm_ni("exponential")
 ```
 
-若要只比较密度轮廓，可在上面的 `solver_kwargs` 中同时设置相同的 `"nickel_R0": 0.01`。
 拟合时将选项放入 `model_kwargs={"solver_kwargs": {"density_profile": "uniform"}}`。
 
 #### 调用 Ia-CSM
