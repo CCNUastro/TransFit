@@ -8,52 +8,31 @@
 
 ### New CSM+Ni model
 
-Use `model="csm+ni"` (alias `csm_ni`) to couple shock heating and radioactive
-power through diffusion in circumstellar material (CSM). The ejecta follow
-a broken power law by default. The `ia_csm` preset uses exponential ejecta.
-Shock dynamics and radiation transport inside the ejecta use the same
-ejecta density profile.
+Until the shock exits the circumstellar material (CSM), the luminosity that
+diffuses out of the ⁵⁶Ni-powered ejecta enters the CSM together with shock
+heating. Both contributions diffuse through the CSM before reaching the observer.
 
-#### How luminosity enters the CSM
+After shock exit, newly emerging ejecta luminosity adds directly to the
+CSM cooling luminosity. The cooling component already includes the energy
+deposited earlier, so it is counted only once.
 
-TransFit first transports radiation powered by the $^{56}\mathrm{Ni}$ decay
-chain through the ejecta. The resulting emergent luminosity is
-$L_{\rm Ni,ej}$. From first contact through the instant the forward shock
-exits the CSM, $t_{\rm exit}$, the total power injected into the CSM is
+This example computes the bolometric light curve for the reference CSM+Ni
+parameters used in the plots below.
 
-```math
-L_{\rm inj}=L_{\rm FS}+L_{\rm RS}+L_{\rm Ni,ej}.
+```python
+import transfit as tf
+
+params = dict(
+    M_ej=5.0, E_sn=1.0, M_ni=0.1, f_ni=0.5,
+    M_csm=0.2, R_csm_in=100, R_csm_out=10000, s=2.0,
+    kappa_ej=0.1, kappa_csm=0.2, kappa_gamma=0.03,
+    eps_fs=0.5, eps_rs=0.0, n=10, delta=0, T_floor=5000,
+)
+lc = tf.lightcurve_bol(model="csm+ni", params=params, z=0.0, t_max_days=200)
+t_days, L_bol = lc.t_days, lc.Lbol
 ```
 
-The forward and reverse shock powers include the efficiencies `eps_fs` and
-`eps_rs`, respectively. All three terms follow the same moving source,
-located 1% of the initial CSM width behind the shock and limited by the
-inner edge.
-
-```math
-R_{\rm dep}(t)=\max\left[R_{\rm in}, R_{\rm sh}(t)-0.01(R_{\rm out}-R_{\rm in})\right].
-```
-
-The solver integrates the power along the shock trajectory over each time
-step and distributes the energy between adjacent cells.
-
-#### How the model computes the observed luminosity
-
-- **Before the shock reaches the photosphere**, sample the diffusion
-  luminosity at optical depth $\tau=2/3$.
-- **From photosphere crossing through CSM exit**, sample the diffusion
-  luminosity at the shock. Heating still enters the diffusion equation.
-  No shock power is added directly to the observed light.
-- **After CSM exit**, shock heating stops. Stored radiation cools as the
-  CSM expands and diffuses through its outer edge. Newly emerging ejecta
-  light now contributes directly, giving
-  $L_{\rm bol}=L_{\rm cool}+L_{\rm Ni,ej}$. The cooling solution already
-  includes previously deposited nickel energy.
-
-`csm`, `csm+ni` and `ia_csm` share one conservative finite-volume solver.
-Bolometric and multiband calculations use the same luminosity, radius and
-temperature. Pure CSM omits the nickel term. Remove the discontinued
-`photosphere_mode="outer"` option from older calls to use the photosphere.
+[View the CSM, CSM+Ni and Ia-CSM parameter sweeps](csm_parameter_sweeps.md)
 
 ### Upper limits in multi-band fitting
 

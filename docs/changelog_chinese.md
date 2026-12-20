@@ -8,42 +8,26 @@
 
 ### 新增 CSM+Ni 模型
 
-`model="csm+ni"`（别名 `csm_ni`）将激波加热与放射性衰变供能耦合到同一个
-星周物质（CSM）扩散模型中。默认抛射物密度为双幂律。`ia_csm` 是采用指数
-密度分布的特例。激波动力学和抛射物内部的辐射输运使用相同的抛射物密度分布。
+模型先计算 ⁵⁶Ni 衰变供能的辐射从抛射物中扩散出来时的光度。直到激波穿出星周物质（CSM），这部分光度都与激波加热一起注入 CSM，再经扩散形成观测光变。
 
-#### 光度如何注入 CSM
+激波穿出 CSM 后，从抛射物中新逸出的光度直接加到 CSM 的冷却光度上。此前注入的能量已包含在冷却光度中，不会重复计算。
 
-模型先计算 $^{56}\mathrm{Ni}$ 衰变链供能的辐射在抛射物内部的输运，得到从
-抛射物逸出的光度 $L_{\rm Ni,ej}$。从首次接触到正向激波穿出 CSM 的时刻
-$t_{\rm exit}$（含该时刻），注入 CSM 的总功率为
+下面用参数遍历图中的基准参数计算 CSM+Ni 的热光变。
 
-```math
-L_{\rm inj}=L_{\rm FS}+L_{\rm RS}+L_{\rm Ni,ej}.
+```python
+import transfit as tf
+
+params = dict(
+    M_ej=5.0, E_sn=1.0, M_ni=0.1, f_ni=0.5,
+    M_csm=0.2, R_csm_in=100, R_csm_out=10000, s=2.0,
+    kappa_ej=0.1, kappa_csm=0.2, kappa_gamma=0.03,
+    eps_fs=0.5, eps_rs=0.0, n=10, delta=0, T_floor=5000,
+)
+lc = tf.lightcurve_bol(model="csm+ni", params=params, z=0.0, t_max_days=200)
+t_days, L_bol = lc.t_days, lc.Lbol
 ```
 
-其中正、反向激波的加热功率已分别计入 `eps_fs` 和 `eps_rs`。三项沿同一条
-移动轨迹沉积。沉积位置在激波后方，向内偏移初始 CSM 厚度的 1%，最内取
-CSM 内边界。
-
-```math
-R_{\rm dep}(t)=\max\left[R_{\rm in}, R_{\rm sh}(t)-0.01(R_{\rm out}-R_{\rm in})\right].
-```
-
-求解器沿每个时间步内的激波轨迹积分，将能量分配给相邻网格。
-
-#### 如何得到观测光度
-
-- **激波到达光球前**，在光学深度 $\tau=2/3$ 处读取扩散光度。
-- **激波越过光球后，直至穿出 CSM**，在激波位置读取扩散光度。加热仍然进入
-  扩散方程，激波功率不会直接加到观测光度上。
-- **穿出 CSM 后**，激波加热停止。CSM 中已储存的辐射随膨胀冷却并从外边界逸出。
-  此后从抛射物新逸出的光度直接叠加，得到
-  $L_{\rm bol}=L_{\rm cool}+L_{\rm Ni,ej}$。此前注入的 Ni 能量已包含在冷却解中。
-
-`csm`、`csm+ni` 和 `ia_csm` 共用守恒有限体积求解器，热光变和多波段计算
-使用同一组光度、半径和温度。纯 CSM 不含 Ni 项。旧调用中的
-`photosphere_mode="outer"` 已移除，使用默认光球处理时请省略该选项。
+[查看 CSM、CSM+Ni 和 Ia-CSM 的参数遍历图](csm_parameter_sweeps.md)
 
 ### 多波段拟合支持 upper limit
 
