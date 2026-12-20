@@ -8,16 +8,52 @@
 
 ### New CSM+Ni model
 
-Until the shock exits the circumstellar material (CSM), the luminosity that
-diffuses out of the ⁵⁶Ni-powered ejecta enters the CSM together with shock
-heating. Both contributions diffuse through the CSM before reaching the observer.
+#### How does ⁵⁶Ni contribute to the light curve?
 
-After shock exit, newly emerging ejecta luminosity adds directly to the
-CSM cooling luminosity. The cooling component already includes the energy
-deposited earlier, so it is counted only once.
+The Nickel module computes the total luminosity emerging from the ejecta
+(`nickel.Lbol`). It combines diffusion through the ejecta photosphere with
+direct emission from radioactive energy deposited outside that photosphere.
 
-This example computes the bolometric light curve for the reference CSM+Ni
-parameters used in the plots below.
+```math
+L_{\mathrm{Ni,ej}}(t)
+= L_{\mathrm{ph,ej}}(t) + L_{\mathrm{direct,ej}}(t).
+```
+
+Here “direct” refers only to the ejecta photosphere. Both terms still
+diffuse through the circumstellar material (CSM) until shock exit.
+
+Starting at first contact, let $t_{\mathrm{exit}}$ denote the time when
+the shock reaches the **outer edge of the CSM**. With forward and reverse
+shock heating powers $L_{\mathrm{FS}}$ and $L_{\mathrm{RS}}$, the total
+power injected into the CSM is
+
+```math
+L_{\mathrm{inj,CSM}}(t)=
+\begin{cases}
+L_{\mathrm{FS}}(t)+L_{\mathrm{RS}}(t)+L_{\mathrm{Ni,ej}}(t), & t\le t_{\mathrm{exit}},\\
+0, & t>t_{\mathrm{exit}}.
+\end{cases}
+```
+
+The observed bolometric luminosity is
+
+```math
+L_{\mathrm{bol}}(t)=
+\begin{cases}
+L_{\mathrm{diff,CSM}}(t), & t\le t_{\mathrm{exit}},\\
+L_{\mathrm{cool,CSM}}(t)+L_{\mathrm{Ni,ej}}(t), & t>t_{\mathrm{exit}}.
+\end{cases}
+```
+
+- **Through shock exit**, CSM diffusion already includes the nickel contribution.
+  Crossing the photosphere does not trigger a separate nickel term.
+- **After exit**, the cooling CSM continues to release stored energy.
+  Only newly emerging ejecta light adds directly to the cooling luminosity.
+
+#### Compute a CSM+Ni bolometric light curve
+
+Run the examples in order. Start with the reference parameters from the
+plots and the default broken power law for the ejecta.
 
 ```python
 import transfit as tf
@@ -30,6 +66,57 @@ params = dict(
 )
 lc = tf.lightcurve_bol(model="csm+ni", params=params, z=0.0, t_max_days=200)
 t_days, L_bol = lc.t_days, lc.Lbol
+```
+
+`t_days` is in days and `L_bol` in erg/s. `M_ni` is the initial ⁵⁶Ni mass in
+solar masses. `f_ni` is the fraction of ejecta mass enclosed by the outer
+edge of the mixed region. Require `M_ni <= f_ni * M_ej`.
+
+#### Change the ejecta density profile
+
+Set `density_profile` in `solver_kwargs`. The shock dynamics and nickel
+transport use the same ejecta profile. The parameter `s` in `params`
+controls the CSM density profile.
+
+| `density_profile` | Ejecta profile | Default initial radius (solar radii) |
+|---|---|---:|
+| `"bpl"` or `"broken_power_law"` | Broken power law (default). Set the inner and outer indices `delta` and `n` in `params`. | 10 |
+| `"uniform"` | Uniform density | 10 |
+| `"exponential"` or `"exp"` | Exponential | 0.01 |
+
+```python
+def run_csm_ni(profile, **overrides):
+    return tf.lightcurve_bol(
+        model="csm+ni", params=dict(params, **overrides),
+        solver_kwargs={"density_profile": profile},
+        z=0.0, t_max_days=200,
+    )
+
+lc_bpl = run_csm_ni("bpl", delta=0.5, n=12)
+lc_uniform = run_csm_ni("uniform")
+lc_exp = run_csm_ni("exponential")
+```
+
+To isolate the effect of the density profile, add the same `"nickel_R0": 0.01`
+to `solver_kwargs` for all runs. For fits, use
+`model_kwargs={"solver_kwargs": {"density_profile": "uniform"}}`.
+
+#### Run Ia-CSM
+
+`ia_csm` requires exponential ejecta. This example keeps the CSM parameters
+above and sets the ejecta mass, explosion energy, nickel mass, mixing
+extent and reverse shock efficiency explicitly. Both calls give the same light curve.
+
+```python
+ia_params = dict(params, M_ej=1.4, E_sn=1.2, M_ni=0.6, f_ni=0.8, eps_rs=0.5)
+
+lc_ia = tf.lightcurve_bol(
+    model="ia_csm", params=ia_params, z=0.0, t_max_days=200,
+)
+lc_equiv = tf.lightcurve_bol(
+    model="csm+ni", params=ia_params, z=0.0, t_max_days=200,
+    solver_kwargs={"density_profile": "exponential"},
+)
 ```
 
 [View the CSM, CSM+Ni and Ia-CSM parameter sweeps](csm_parameter_sweeps.md)
