@@ -21,6 +21,8 @@ transient light curves. It provides a compact interface for bolometric and
 multi-band data, with built-in nickel, magnetar, magnetar-plus-nickel, and CSM
 interaction models.
 
+See [CSM+Ni and Ia-CSM](docs/csm_ni.md) for moving and continuous inner injection examples.
+
 ## Features
 
 - Physical light-curve models with bolometric luminosity, effective

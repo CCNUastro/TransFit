@@ -1,7 +1,7 @@
 # transfit/api.py
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import warnings
 from typing import Callable, Dict, List, Optional, Sequence, Literal, Any, Tuple
 
@@ -15,7 +15,10 @@ from .modules.labels import normalize_band_label
 from .modules.likelihood import gaussian_lnlike_with_nuisance
 from .modules.photometry import evaluate_multiband_observer_output, validate_observation_mode
 from .modules.sed import BlackbodySED, sed_to_dict
-from .model_registry import canonical_model_name, forward_param_defaults
+from .exceptions import NonPhysicalModelError
+from .model_registry import (
+    CSM_NI_MODELS, canonical_model_name, csm_ni_density_profile, forward_param_defaults,
+)
 from .samplers import FitResult, run_emcee, run_zeus, run_dynesty
 from .priors import MixedBoundsPrior, build_bounds
 from .priors.nuisance import LIKELIHOOD_NUISANCE_PARAM_SPECS
@@ -304,9 +307,10 @@ def _get_engine(model: str):
         _ENGINE_CACHE[m] = eng
         return eng
 
-    if m == "nickel_csm_staged":
-        from .models.nickel_csm_staged import NickelCSMStagedModel
-        eng = NickelCSMStagedModel()
+    if m in CSM_NI_MODELS:
+        from .models.csm_ni import CSMNiModel
+        from .models.ia_csm import IaCSMModel
+        eng = IaCSMModel() if m == "ia_csm" else CSMNiModel()
         _ENGINE_CACHE[m] = eng
         return eng
 
@@ -505,12 +509,13 @@ def _solve_state(
     t_max_days_obs: float,
     z: float,
     heating_profile: Optional[str] = None,
+    **solver_options,
 ):
     t_max_days_rest = _observer_days_to_rest_days(t_max_days_obs, z)
     kwargs = {"Nx": Nx, "Ny": Ny, "t_max_days": t_max_days_rest}
     if heating_profile is not None:
         kwargs["heating_profile"] = heating_profile
-    return engine.calculate_light_curve(model_vector, **kwargs)
+    return engine.calculate_light_curve(model_vector, **kwargs, **solver_options)
 
 
 def _heating_profile_solve_kwargs(heating_profile: Optional[str]) -> Dict[str, str]:
@@ -548,11 +553,14 @@ def _apply_arnett_fit_contract(
     return fixed_model
 
 
-def _resolve_solver_kwargs(solver_kwargs: Optional[Dict[str, Any]]) -> Dict[str, int]:
+def _resolve_solver_kwargs(solver_kwargs: Optional[Dict[str, Any]], model=None) -> Dict[str, Any]:
     opts = dict(solver_kwargs or {})
-    unknown = sorted(set(opts) - {"Nx", "Ny"})
+    allowed = {"Nx", "Ny"}
+    if model in CSM_NI_MODELS:
+        allowed.update({"ni_injection", "density_profile"})
+    unknown = sorted(set(opts) - allowed)
     if unknown:
-        raise KeyError(f"Unknown solver_kwargs key(s): {unknown}. Allowed: ['Nx', 'Ny']")
+        raise KeyError(f"Unknown solver_kwargs key(s): {unknown}. Allowed: {sorted(allowed)}")
 
     out = {
         "Nx": int(opts.get("Nx", 100)),
@@ -561,14 +569,19 @@ def _resolve_solver_kwargs(solver_kwargs: Optional[Dict[str, Any]]) -> Dict[str,
     for name, value in out.items():
         if value <= 0:
             raise ValueError(f"solver_kwargs['{name}'] must be a positive integer.")
+    if model in CSM_NI_MODELS:
+        mode = opts.get("ni_injection", "moving")
+        if mode not in ("moving", "inner"):
+            raise ValueError("ni_injection must be 'moving' or 'inner'.")
+        out.update(ni_injection=mode, density_profile=csm_ni_density_profile(model, opts.get("density_profile")))
     return out
 
 
-def _require_positive_finite(name: str, arr: np.ndarray) -> None:
+def _require_positive_finite(name: str, arr: np.ndarray, *, allow_zero=False) -> None:
     values = np.asarray(arr, float)
     if values.size == 0:
         raise _NonPhysicalModelOutput(f"Model produced an empty {name} grid.")
-    bad = ~np.isfinite(values) | (values <= 0.0)
+    bad = ~np.isfinite(values) | ((values < 0.0) if allow_zero else (values <= 0.0))
     if np.any(bad):
         first = float(values.reshape(-1)[int(np.where(bad.reshape(-1))[0][0])])
         raise _NonPhysicalModelOutput(
@@ -576,9 +589,9 @@ def _require_positive_finite(name: str, arr: np.ndarray) -> None:
         )
 
 
-def _validate_solved_state(Lbol, Teff, Rph) -> None:
-    _require_positive_finite("Lbol", Lbol)
-    _require_positive_finite("Teff", Teff)
+def _validate_solved_state(Lbol, Teff, Rph, *, allow_dark=False) -> None:
+    _require_positive_finite("Lbol", Lbol, allow_zero=allow_dark)
+    _require_positive_finite("Teff", Teff, allow_zero=allow_dark)
     _require_positive_finite("Rph", Rph)
 
 
@@ -620,7 +633,7 @@ def lightcurve_bol(
     )
     engine = _get_engine(model)
     model_vector = _resolve_forward_params(model, params=params, allow_missing_tfloor=True)
-    solver = _resolve_solver_kwargs(solver_kwargs)
+    solver = _resolve_solver_kwargs(solver_kwargs, model)
     z = ctx.distance.get_z()
     t_s, Lbol, Teff, Rph = _solve_state(
         engine,
@@ -630,7 +643,7 @@ def lightcurve_bol(
         z=z,
         **_heating_profile_solve_kwargs(heating_profile),
     )
-    _validate_solved_state(Lbol, Teff, Rph)
+    _validate_solved_state(Lbol, Teff, Rph, allow_dark=model in CSM_NI_MODELS)
     t_days = _t_grid_days_from_ts(t_s, z=z)
     return BolometricLC(
         t_days=np.asarray(t_days, float),
@@ -671,7 +684,7 @@ def predict_bol(
     )
     engine = _get_engine(model)
     model_vector = _resolve_forward_params(model, params=params, allow_missing_tfloor=True)
-    solver = _resolve_solver_kwargs(solver_kwargs)
+    solver = _resolve_solver_kwargs(solver_kwargs, model)
     z = ctx.distance.get_z()
     t_s, Lbol, Teff, Rph = _solve_state(
         engine,
@@ -681,15 +694,16 @@ def predict_bol(
         z=z,
         **_heating_profile_solve_kwargs(heating_profile),
     )
-    _validate_solved_state(Lbol, Teff, Rph)
+    _validate_solved_state(Lbol, Teff, Rph, allow_dark=model in CSM_NI_MODELS)
     t_grid_days = _t_grid_days_from_ts(t_s, z=z)
 
-    # Lbol is strictly positive; log10 interpolation is more stable.
+    # Preserve truly dark epochs in the CSM transport models.
     return interp_fit(
         t_grid_days,
         np.asarray(Lbol, float),
         np.asarray(t_days, float),
         yscale="log10",
+        preserve_zero=model in CSM_NI_MODELS,
         fill=interp_fill,
     )
 
@@ -745,7 +759,7 @@ def lightcurve_multiband(
 
     engine = _get_engine(model)
     model_vector = _resolve_forward_params(model, params=params, allow_missing_tfloor=False)
-    solver = _resolve_solver_kwargs(solver_kwargs)
+    solver = _resolve_solver_kwargs(solver_kwargs, model)
     DL_cm = ctx.distance.get_DL_cm()
     t_s, Lbol, Teff, Rph = _solve_state(
         engine,
@@ -755,8 +769,10 @@ def lightcurve_multiband(
         z=z,
         **_heating_profile_solve_kwargs(heating_profile),
     )
-    _validate_solved_state(Lbol, Teff, Rph)
+    _validate_solved_state(Lbol, Teff, Rph, allow_dark=model in CSM_NI_MODELS)
     t_days = _t_grid_days_from_ts(t_s, z=z)
+    if model in CSM_NI_MODELS and type(sed) is BlackbodySED:
+        sed = replace(sed, allow_zero_flux=True)
     y_grid = evaluate_multiband_observer_output(
         sed=sed,
         filter_map=filter_map,
@@ -833,7 +849,7 @@ def predict_multiband(
 
     engine = _get_engine(model)
     model_vector = _resolve_forward_params(model, params=params, allow_missing_tfloor=False)
-    solver = _resolve_solver_kwargs(solver_kwargs)
+    solver = _resolve_solver_kwargs(solver_kwargs, model)
     DL_cm = ctx.distance.get_DL_cm()
     t_s, Lbol, Teff, Rph = _solve_state(
         engine,
@@ -843,8 +859,10 @@ def predict_multiband(
         z=z,
         **_heating_profile_solve_kwargs(heating_profile),
     )
-    _validate_solved_state(Lbol, Teff, Rph)
+    _validate_solved_state(Lbol, Teff, Rph, allow_dark=model in CSM_NI_MODELS)
     t_grid_days = _t_grid_days_from_ts(t_s, z=z)
+    if model in CSM_NI_MODELS and type(sed) is BlackbodySED:
+        sed = replace(sed, allow_zero_flux=True)
     y_grid = evaluate_multiband_observer_output(
         sed=sed,
         filter_map=filter_map,
@@ -869,6 +887,7 @@ def predict_multiband(
             np.asarray(y_grid[i], float),
             t_days[idx],
             yscale=itp_yscale,
+            preserve_zero=model in CSM_NI_MODELS,
             fill=interp_fill,
         )
     return out
@@ -879,7 +898,7 @@ def predict_multiband(
 # -------------------------
 
 _DEFAULT_FIXED_MODEL_PARAMS = {
-    "nickel_csm_staged": {"eps_rs": 0.0},
+    **{m: {"eps_rs": 0.0, "delta": 0.0, "n": 10.0} for m in CSM_NI_MODELS},
     "magnetar": {"f_mag": 0.2},
     "magnetar_ni": {"f_mag": 0.2},
 }
@@ -1362,7 +1381,7 @@ class _FitLnProb:
         lp_phys = _physical_constraints_lnprior(vals)
         if not np.isfinite(lp_phys):
             return -np.inf
-        if self.model == "nickel_csm_staged" and vals["M_ni"] > vals["M_ej"] * vals["f_ni"]**3:
+        if self.model in CSM_NI_MODELS and vals["M_ni"] > vals["M_ej"] * vals["f_ni"]:
             return -np.inf
 
         model_params, t_shift = _assemble_model_params_from_values(vals, self.names_all)
@@ -1373,7 +1392,7 @@ class _FitLnProb:
 
         try:
             y_mod = self.predictor(model_params, t_eval)
-        except _NonPhysicalModelOutput:
+        except (_NonPhysicalModelOutput, NonPhysicalModelError):
             return -np.inf
 
         if np.any(~np.isfinite(y_mod)):
@@ -1495,7 +1514,7 @@ def _run_sampler(
 # Fit-time interpolation policy
 # -------------------------
 
-def _split_fit_model_kwargs(model_kwargs: Optional[Dict[str, Any]]):
+def _split_fit_model_kwargs(model_kwargs: Optional[Dict[str, Any]], model=None):
     """
     Extract prediction kwargs and interpolation fill policy used by fit lnprob.
 
@@ -1520,7 +1539,7 @@ def _split_fit_model_kwargs(model_kwargs: Optional[Dict[str, Any]]):
         if key in mk:
             solver_kwargs[key] = mk.pop(key)
     if solver_kwargs:
-        mk["solver_kwargs"] = _resolve_solver_kwargs(solver_kwargs)
+        mk["solver_kwargs"] = _resolve_solver_kwargs(solver_kwargs, model)
 
     return mk, fill
 
@@ -1616,7 +1635,7 @@ def fit_multiband(
     model_kwargs = dict(model_kwargs or {})
     if sed is None:
         sed = BlackbodySED()
-    model_kwargs_pred, interp_fill_fit = _split_fit_model_kwargs(model_kwargs)
+    model_kwargs_pred, interp_fill_fit = _split_fit_model_kwargs(model_kwargs, model)
     if "heating_profile" in model_kwargs_pred:
         model_kwargs_pred["heating_profile"] = _resolve_heating_profile(
             model, model_kwargs_pred["heating_profile"]
@@ -1795,7 +1814,7 @@ def fit_bol(
     )
     sampler_kwargs = dict(sampler_kwargs or {})
     model_kwargs = dict(model_kwargs or {})
-    model_kwargs_pred, interp_fill_fit = _split_fit_model_kwargs(model_kwargs)
+    model_kwargs_pred, interp_fill_fit = _split_fit_model_kwargs(model_kwargs, model)
     if "heating_profile" in model_kwargs_pred:
         model_kwargs_pred["heating_profile"] = _resolve_heating_profile(
             model, model_kwargs_pred["heating_profile"]

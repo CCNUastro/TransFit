@@ -30,8 +30,8 @@ def build_bounds(
         from .csm import default_names_and_bounds
         names, bounds = default_names_and_bounds(include_t_shift=include_t_shift)
 
-    elif m == "nickel_csm_staged":
-        from .nickel_csm import default_names_and_bounds
+    elif m in {"csm+ni", "ia_csm"}:
+        from .csm_ni import default_names_and_bounds
         names, bounds = default_names_and_bounds(include_t_shift=include_t_shift)
 
     else:
