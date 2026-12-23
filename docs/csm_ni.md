@@ -5,11 +5,11 @@ The choice applies to bolometric and multiband light curves and predictions.
 
 | Mode | Before shock exit | After shock exit | Luminosity |
 | --- | --- | --- | --- |
-| `moving` (default, main at `a9a7597`) | Deposit ejecta luminosity with shock heating, 1% of the initial CSM width behind the shock, clipped at the inner edge. | Add newly emerging ejecta light directly to CSM cooling. | Sample the local diffusion flux until exit, then use the surface flux plus direct light. |
+| `moving` (default, experimental) | Deposit ejecta luminosity with shock heating, 1% of the initial CSM width behind the shock, clipped at the inner edge. | Continue injecting at the final comoving position. | Sample the local diffusion flux until exit, then use the surface flux. |
 | `inner` | Supply ejecta light at the inner CSM face throughout the interaction. | Keep supplying that face as the grid expands. | Use the outer diffusion flux throughout. |
 
 Both prescriptions take the luminosity emerging from radioactive ejecta after diffusion.
-The original switch can produce a jump at exit. The inner model retains an extended
+Neither mode adds direct light after exit. The inner model retains an extended
 CSM density profile and can substantially delay the radioactive peak.
 
 ```python

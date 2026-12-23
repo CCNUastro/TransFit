@@ -42,7 +42,7 @@ class CSMNiModel:
     ):
         """Solve the interaction and cooling stages on one radial CSM grid.
 
-        Moving injection switches to direct ejecta light after shock exit.
+        Moving injection stays at the terminal comoving depth after shock exit.
         Inner injection supplies the first control volume throughout.
         """
         if ni_injection not in ("moving", "inner"):

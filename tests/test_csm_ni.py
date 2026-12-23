@@ -21,15 +21,17 @@ def test_injection_and_energy(model, mode):
     active = state["shock_active"]
     assert active.any() and (~active).any()
     ejecta = state["L_ni_ejecta"]
-    direct = np.where((~active) & (mode == "moving"), ejecta, 0.)
-    np.testing.assert_array_equal(state["L_ni_direct"], direct)
-    np.testing.assert_array_equal(state["L_ni_injected"], ejecta - direct)
-    assert np.max(ejecta[~active]) > 0.
+    assert not state["L_ni_direct"].any()
+    np.testing.assert_array_equal(state["L_ni_injected"], ejecta)
+    assert np.sum(state["dE_ni_injected"][~active]) > 0.
+    np.testing.assert_array_equal(state["L_bol"][~active], state["L_surface"][~active])
     if mode == "inner":
         np.testing.assert_array_equal(state["L_bol"], state["L_surface"])
-        assert np.sum(state["dE_ni_injected"][~active]) > 0.
     else:
-        assert not state["dE_ni_injected"][~active].any()
+        i = state["shock_end_index"]
+        assert state["ni_source_x"][i] > 1.
+        assert np.all(state["ni_source_x"][i:] == state["ni_source_x"][i])
+        assert abs(state["L_bol"][i+1]/state["L_bol"][i]-1.) < 1.e-6
     energy = state["E_heat"] + np.cumsum(state["dE_ni_injected"])
     residual = state["E_rad"] + state["E_escaped"] + state["E_pdv"] - energy
     assert np.max(np.abs(residual)) < 1.e-8 * energy[-1]

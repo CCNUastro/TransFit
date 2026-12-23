@@ -159,7 +159,7 @@ def _sample(q, face, surface, sampling, k):
 
 @numba.njit(cache=True)
 def _diffuse(dy, a, volume, face, outer_factor, beta, dx, deposition, history,
-             sampling=None, interaction_retry=None, inner_input=None):
+             sampling=None, interaction_retry=None, inner_input=None, terminal=None):
     """Conservative Crank-Nicolson for q=a**4 u. Sum(V*q) = a E.
 
     Use the original two backward Euler half steps at cooling onset.
@@ -192,6 +192,11 @@ def _diffuse(dy, a, volume, face, outer_factor, beta, dx, deposition, history,
                 source[lo[j]] += heat[j]-right[j]
                 source[hi[j]] += right[j]
                 injected[k] += heat[j]
+        elif terminal is not None:
+            # Same comoving position and linear weights as the last moving source.
+            left, right_cell, weight, energy = terminal
+            source[left] += (1. - weight)*energy[k]
+            source[right_cell] += weight*energy[k]
         if inner_input is not None:
             # Net inward-face luminosity integrated over this step, in energy units.
             # Add to any shock deposition already present in the first cell.
@@ -272,14 +277,17 @@ def solve_source(p, theta, return_full, *, store_history=False,
     inner = ni_injection == "inner"
     ni_power = nickel_luminosity(times)
     ni_step = .5*(ni_power[:-1]+ni_power[1:]) * (td*dy)
-    # The moving model injects through the exit step only. The inner model
-    # injects across the inner face throughout expansion and cooling.
-    if not inner:
-        ni_step[end:] = 0.
     shock_steps = None if inner else np.zeros_like(dy)
     buffer = (outer-1.)/100.
     deposition = _deposition(p, shock, x, r[:end+1], unit, None if inner else ni_power,
                              td*dy, shock_steps, buffer=buffer)
+    terminal = None
+    if not inner:
+        # Boundary half cells belong to the nearest independent volume.
+        pos = outer - buffer
+        left = int(np.clip(np.searchsorted(x, pos, side="right")-1, 0, len(x)-2))
+        weight = (pos-x[left])/(x[left+1]-x[left])
+        terminal = (max(left-1, 0), min(left, len(x)-3), weight, ni_step/unit)
     volume = np.diff(edges)*(edges[:-1]**2+edges[:-1]*edges[1:]+edges[1:]**2)/3.
     face = outer**2 * edges[1:-1]**(2.+s)/np.diff(x[1:-1])
     hist = np.zeros((len(y), len(x))) if store_history else None
@@ -294,7 +302,7 @@ def solve_source(p, theta, return_full, *, store_history=False,
     details = {}
     heat, stored, flux, escaped, work, u, retry = _diffuse(
         dy, a, volume, face, outer**(4.+s), beta, dx, deposition, hist, sampling,
-        interaction_retry, ni_step/unit if inner else None)
+        interaction_retry, ni_step/unit if inner else None, terminal)
     if inner:
         shock_steps = heat
     shock_energy = np.cumsum(shock_steps)*unit
@@ -316,11 +324,11 @@ def solve_source(p, theta, return_full, *, store_history=False,
     # Keep the signed diagnostic. Only outward luminosity powers the SED.
     lum = np.maximum(diffusion, 0.)
     t = times[1:]
-    direct = np.zeros_like(lum) if inner else np.where(phase == 2, ni_power[1:], 0.)
-    lum = lum + direct
-    details.update(ni_injection=ni_injection, L_ni_ejecta=ni_power[1:], L_ni_direct=direct,
-                   L_ni_injected=ni_power[1:]-direct, dE_ni_injected=ni_step,
-                   shock_start_day=times[0]/csm.DAY)
+    if return_full:
+        details.update(ni_injection=ni_injection, L_ni_ejecta=ni_power[1:],
+                       L_ni_direct=np.zeros_like(lum), L_ni_injected=ni_power[1:],
+                       ni_source_x=np.ones_like(lum) if inner else np.maximum(r[1:]-buffer, 1.),
+                       dE_ni_injected=ni_step, shock_start_day=times[0]/csm.DAY)
     if not np.all(np.isfinite(lum)):
         raise csm.NonPhysicalModelError("Non-finite CSM luminosity.")
     temp, ph, rout = csm._photosphere(lum, a[1:], r[1:], phase, p, sc)
