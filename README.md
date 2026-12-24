@@ -359,9 +359,10 @@ control the BPL ejecta only. The combined models use the Nickel solver for
 ejecta emission and the pure CSM solver for radial diffusion and cooling. During
 interaction, the emergent Ni luminosity enters the grid at the forward-shock
 deposition position. At forward-shock exit, the full radiation energy-density
-profile initializes the expanding CSM cooling calculation. After exit, the
-bolometric luminosity is the sum of the CSM cooling luminosity and the Ni
-luminosity. The multiband blackbody uses this total and the CSM photospheric
+profile initializes the expanding CSM cooling calculation. Ni injection
+continues at the last comoving deposition position. The model uses
+time-centered local fluxes before exit and the outer surface flux from exit
+onward. The multiband blackbody uses this luminosity and the CSM photospheric
 radius, which follows the forward shock once it reaches the photosphere and
 expands with the outer boundary after shock exit.
 

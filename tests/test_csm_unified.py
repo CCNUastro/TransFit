@@ -114,7 +114,9 @@ def test_heat_stays_in_diffusion_through_shock_exit(model):
     if model != "csm":
         np.testing.assert_array_equal(d["L_ni_direct"][:i+1], 0.)
         np.testing.assert_array_equal(d["L_ni_injected"][:i+1], d["L_ni_ejecta"][:i+1])
-        np.testing.assert_array_equal(d["L_ni_direct"][i+1:], d["L_ni_ejecta"][i+1:])
+        np.testing.assert_array_equal(d["L_ni_direct"][i+1:], 0.)
+        np.testing.assert_array_equal(d["L_ni_injected"][i+1:], d["L_ni_ejecta"][i+1:])
+        np.testing.assert_array_equal(d["ni_source_x"][i:], d["ni_source_x"][i])
     expected = np.maximum(d["L_bol_diffusion"], 0.) + d.get("L_ni_direct", 0.)
     np.testing.assert_array_equal(d["L_bol"], expected)
     assert not np.allclose(d["L_bol"][follow], d["L_sh_heat"][follow])

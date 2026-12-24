@@ -42,9 +42,9 @@ class CSMNiModel:
     ):
         """Solve the interaction and cooling stages on one radial CSM grid.
 
-        The CSM receives radioactive ejecta light through shock exit.
-        During cooling add new ejecta light to the escaping CSM luminosity
-        before evaluating the photosphere. The ledger covers only the CSM.
+        Ejecta light follows the moving shock source and continues at its
+        final comoving position during cooling. Use time-centered local
+        fluxes before exit and the outer surface flux from exit onward.
         """
         values = tuple(map(float, theta))
         if len(values) == 14:

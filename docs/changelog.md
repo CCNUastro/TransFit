@@ -20,7 +20,7 @@ L_{\mathrm{Ni,ej}}(t)
 ```
 
 Here “direct” refers only to the ejecta photosphere. Both terms still
-diffuse through the circumstellar material (CSM) until shock exit.
+diffuse through the circumstellar material (CSM) throughout the calculation.
 
 Starting at first contact, let $t_{\mathrm{exit}}$ denote the time when
 the shock reaches the **outer edge of the CSM**. With forward and reverse
@@ -31,7 +31,7 @@ power injected into the CSM is
 L_{\mathrm{inj,CSM}}(t)=
 \begin{cases}
 L_{\mathrm{FS}}(t)+L_{\mathrm{RS}}(t)+L_{\mathrm{Ni,ej}}(t), & t\le t_{\mathrm{exit}},\\
-0, & t>t_{\mathrm{exit}}.
+L_{\mathrm{Ni,ej}}(t), & t>t_{\mathrm{exit}}.
 \end{cases}
 ```
 
@@ -41,14 +41,15 @@ The observed bolometric luminosity is
 L_{\mathrm{bol}}(t)=
 \begin{cases}
 L_{\mathrm{diff,CSM}}(t), & t\le t_{\mathrm{exit}},\\
-L_{\mathrm{cool,CSM}}(t)+L_{\mathrm{Ni,ej}}(t), & t>t_{\mathrm{exit}}.
+L_{\mathrm{surface,CSM}}(t), & t>t_{\mathrm{exit}}.
 \end{cases}
 ```
 
 - **Through shock exit**, CSM diffusion already includes the nickel contribution.
   Crossing the photosphere does not trigger a separate nickel term.
-- **After exit**, the cooling CSM continues to release stored energy.
-  Only newly emerging ejecta light adds directly to the cooling luminosity.
+- **After exit**, ejecta light continues to enter the expanding CSM at the
+  last comoving deposition position. The surface flux includes this input
+  and the release of stored energy.
 
 #### Compute a CSM+Ni bolometric light curve
 

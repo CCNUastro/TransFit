@@ -18,7 +18,7 @@ L_{\mathrm{Ni,ej}}(t)
 = L_{\mathrm{ph,ej}}(t) + L_{\mathrm{direct,ej}}(t).
 ```
 
-这里的“直接”只表示辐射已在抛射物光球之外。激波尚未穿出星周物质（CSM）时，这两项都要经过 CSM 扩散。
+这里的“直接”只表示辐射已在抛射物光球之外。激波穿出星周物质（CSM）前后，这两项都要经过 CSM 扩散。
 
 从激波首次接触 CSM 开始，记激波穿出 **CSM 外边界** 的时刻为 $t_{\mathrm{exit}}$。
 正、反向激波的加热功率分别为 $L_{\mathrm{FS}}$ 和 $L_{\mathrm{RS}}$。注入 CSM 的总功率为
@@ -27,7 +27,7 @@ L_{\mathrm{Ni,ej}}(t)
 L_{\mathrm{inj,CSM}}(t)=
 \begin{cases}
 L_{\mathrm{FS}}(t)+L_{\mathrm{RS}}(t)+L_{\mathrm{Ni,ej}}(t), & t\le t_{\mathrm{exit}},\\
-0, & t>t_{\mathrm{exit}}.
+L_{\mathrm{Ni,ej}}(t), & t>t_{\mathrm{exit}}.
 \end{cases}
 ```
 
@@ -37,12 +37,12 @@ L_{\mathrm{FS}}(t)+L_{\mathrm{RS}}(t)+L_{\mathrm{Ni,ej}}(t), & t\le t_{\mathrm{e
 L_{\mathrm{bol}}(t)=
 \begin{cases}
 L_{\mathrm{diff,CSM}}(t), & t\le t_{\mathrm{exit}},\\
-L_{\mathrm{cool,CSM}}(t)+L_{\mathrm{Ni,ej}}(t), & t>t_{\mathrm{exit}}.
+L_{\mathrm{surface,CSM}}(t), & t>t_{\mathrm{exit}}.
 \end{cases}
 ```
 
 - **穿出前及穿出时**，CSM 的扩散光度已包含 Ni 的贡献，激波越过光球时也不额外叠加 Ni 光度。
-- **穿出后**，此前注入的能量继续通过 CSM 冷却释放。只有此时新逸出抛射物的光度直接加到冷却光度上。
+- **穿出后**，抛射物光度在最后的共动沉积位置继续注入膨胀的 CSM。外表面光度包含持续注入及储存能量释放的贡献。
 
 #### 计算 CSM+Ni 热光变
 

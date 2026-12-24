@@ -148,18 +148,18 @@ def _sampling(x, target, buffer):
 
 @numba.njit(cache=True)
 def _sample(q, face, surface, sampling, k):
-    indices, weights, out = sampling
+    indices, weights, _ = sampling
     j = indices[k]
     w = weights[k]
     # Use the same geometric face factors as the finite-volume solve.
     left = 0. if j == 0 else face[j-1]*(q[j-1]-q[j])
     right = surface if j+1 == len(q) else face[j]*(q[j]-q[j+1])
-    out[k] = (1.-w)*left + w*right
+    return (1.-w)*left + w*right
 
 
 @numba.njit(cache=True)
 def _diffuse(dy, a, volume, face, outer_factor, beta, dx, deposition, history,
-             sampling=None, interaction_retry=None):
+             sampling=None, interaction_retry=None, terminal=None):
     """Conservative Crank-Nicolson for q=a**4 u. Sum(V*q) = a E.
 
     Use the original two backward Euler half steps at cooling onset.
@@ -192,13 +192,18 @@ def _diffuse(dy, a, volume, face, outer_factor, beta, dx, deposition, history,
                 source[lo[j]] += heat[j]-right[j]
                 source[hi[j]] += right[j]
                 injected[k] += heat[j]
+        elif terminal is not None:
+            # Same comoving position and linear weights as the last moving source.
+            left, right_cell, weight, energy = terminal
+            source[left] += (1. - weight)*energy[k]
+            source[right_cell] += weight*energy[k]
         old_energy = stored[k-1] if k else 0.
         rannacher = k == end
         if not rannacher:
             # Solve for z = q_new + (a0/a1)*q_old. The interior face terms
             # cancel in the RHS, avoiding differences of large stiff fluxes.
             scale = a0/a1
-            rhs[:] = (1.+scale)*volume*q + source
+            rhs[:] = (1.+scale)*volume*q + .5*(a0+a1)*source
             rhs[-1] += .5*dt*a0*(g1-g0)*q[-1]
             _implicit(rhs, new, ratio, volume, face, g1, .5*dt*a1)
             new[:] -= scale*q
@@ -211,9 +216,9 @@ def _diffuse(dy, a, volume, face, outer_factor, beta, dx, deposition, history,
         if rannacher:
             am = .5*(a0+a1)
             gm = outer_factor/(beta[0]*am**2+dx)
-            rhs[:] = volume*q + .5*source
+            rhs[:] = volume*q + .5*am*source
             _implicit(rhs, mid, ratio, volume, face, gm, .5*dt*am)
-            rhs[:] = volume*mid + .5*source
+            rhs[:] = volume*mid + .5*a1*source
             _implicit(rhs, new, ratio, volume, face, g1, .5*dt*a1)
             escaped[k] = .5*dt*(gm*mid[-1] + g1*new[-1])
             pdv[k] = (am-a0)*old_energy/am + (a1-am)*np.dot(volume, mid)/(am*a1)
@@ -227,7 +232,13 @@ def _diffuse(dy, a, volume, face, outer_factor, beta, dx, deposition, history,
         if k+1 == end:
             exit_q[:] = q
         if sampling is not None and k < end:
-            _sample(q, face, surface[k], sampling, k)
+            new_flux = _sample(q, face, surface[k], sampling, k)
+            if terminal is not None:
+                # After the swap, new holds the previous state. Sample both
+                # endpoints at the same midpoint radius for moving Ni.
+                old_flux = _sample(new, face, g0*new[-1], sampling, k)
+                new_flux = .5*(old_flux + new_flux)
+            sampling[-1][k] = new_flux
         if history is not None:
             history[k+1, 1:-1] = q/a1**4
             history[k+1, 0] = history[k+1, 1]
@@ -275,6 +286,14 @@ def solve_source(p, theta, return_full, *, store_history=False,
     buffer = (outer-1.)/100.
     deposition = _deposition(p, shock, x, r[:end+1], unit, ni_power, td*dy,
                              shock_steps, buffer=buffer)
+    terminal = None
+    if ni_power is not None:
+        ni_step = .5*(ni_power[:-1]+ni_power[1:]) * (td*dy)
+        # Boundary half cells belong to the nearest independent volume.
+        pos = outer - buffer
+        left = int(np.clip(np.searchsorted(x, pos, side="right")-1, 0, len(x)-2))
+        weight = (pos-x[left])/(x[left+1]-x[left])
+        terminal = (max(left-1, 0), min(left, len(x)-3), weight, ni_step/unit)
     volume = np.diff(edges)*(edges[:-1]**2+edges[:-1]*edges[1:]+edges[1:]**2)/3.
     face = outer**2 * edges[1:-1]**(2.+s)/np.diff(x[1:-1])
     hist = np.zeros((len(y), len(x))) if store_history else None
@@ -284,19 +303,21 @@ def solve_source(p, theta, return_full, *, store_history=False,
     target = np.full_like(dy, outer)
     target[:end] = np.where(phase[:end] == 0, sc["x_diff_max"], r[1:end+1])
     target[end-1] = outer
-    sampling = _sampling(x, target[:end], buffer)
+    readout = target[:end]
+    if ni_power is not None:
+        readout = np.where(phase[:end] == 0, sc["x_diff_max"],
+                           .5*(r[:end] + r[1:end+1]))
+    sampling = _sampling(x, readout, buffer)
     interaction_retry = np.zeros(end, dtype=np.bool_)
     details = {}
     heat, stored, flux, escaped, work, u, retry = _diffuse(
-        dy, a, volume, face, outer**(4.+s), beta, dx, deposition, hist, sampling, interaction_retry)
+        dy, a, volume, face, outer**(4.+s), beta, dx, deposition, hist, sampling, interaction_retry, terminal)
     injected = np.cumsum(heat)*unit
     if shock_steps is None:
         shock_steps = heat
         shock_energy = injected
     else:
         shock_energy = np.cumsum(shock_steps)*unit
-        ni_step = np.zeros_like(dy)
-        ni_step[:end] = .5*(ni_power[:end]+ni_power[1:end+1]) * (td*dy[:end])
         # Check the independently integrated input against the accumulated
         # finite-volume deposition, including the last step before exit.
         injected = shock_energy + np.cumsum(ni_step)
@@ -311,19 +332,23 @@ def solve_source(p, theta, return_full, *, store_history=False,
         raise csm.NonPhysicalModelError("CSM source energy balance failed.")
     surface = flux*unit/td
     diffusion = surface.copy()
-    if sampling is not None:
+    if ni_power is None:
         diffusion[:end] = sampling[-1]*unit/td
-        diffusion[target == outer] = surface[target == outer]
+    else:
+        # Interpolate between neighboring midpoints on the nonuniform grid.
+        # Leave the exit and cooling at the instantaneous outer flux.
+        mid_flux = sampling[-1]
+        weight = dy[:end-1] / (dy[:end-1] + dy[1:end])
+        diffusion[:end-1] = ((1.-weight)*mid_flux[:-1] + weight*mid_flux[1:])*unit/td
+    diffusion[target == outer] = surface[target == outer]
     # Keep the signed diagnostic. Only outward luminosity powers the SED.
     lum = np.maximum(diffusion, 0.)
     t = times[1:]
     if ni_power is not None:
-        # New ejecta light bypasses the CSM only after shock exit.
-        direct = np.where(phase == 2, ni_power[1:], 0.)
-        lum = lum + direct
-        details.update(L_ni_ejecta=ni_power[1:], L_ni_direct=direct,
-                       L_ni_injected=ni_power[1:]-direct, dE_ni_injected=ni_step,
-                       shock_start_day=times[0]/csm.DAY)
+        details.update(ni_injection="moving", L_ni_ejecta=ni_power[1:],
+                       L_ni_direct=np.zeros_like(lum), L_ni_injected=ni_power[1:],
+                       ni_source_x=np.maximum(r[1:]-buffer, 1.),
+                       dE_ni_injected=ni_step, shock_start_day=times[0]/csm.DAY)
     if not np.all(np.isfinite(lum)):
         raise csm.NonPhysicalModelError("Non-finite CSM luminosity.")
     temp, ph, rout = csm._photosphere(lum, a[1:], r[1:], phase, p, sc)

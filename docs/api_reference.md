@@ -562,7 +562,7 @@ mass of at most $10^{-8}M_{\rm ej}$. During interaction the original CSM density
 is fixed. The model neglects compression, advection and expansion work in this
 phase. Heating integrated over the swept mass is shared between adjacent
 cells along the shock path. Radiation diffuses on both sides of the shock
-with a zero-flux inner face. At exit heating stops and the entire stored
+with a zero-flux inner face. At exit shock heating stops and the entire stored
 profile cools through expansion, adiabatic work and diffusion.
 
 Both shock heating and the emergent nickel-powered ejecta luminosity enter
@@ -578,8 +578,11 @@ On coarse cells wider than the offset it starts interpolating to the next
 outward face earlier to keep the source behind the flux sample.
 
 Bolometric and multiband predictions use
-`L_bol = max(L_bol_diffusion, 0) + L_ni_direct`. Only new ejecta light
-after exit contributes directly. Shock heating is never added directly.
+`L_bol = max(L_bol_diffusion, 0)`. Before exit, the combined models average
+the two endpoint fluxes at the same midpoint radius and interpolate these
+values back to the output times. At exit the readout switches to the outer
+surface. Ejecta light continues to enter the expanding grid at the final
+comoving deposition position, so `L_ni_direct` remains zero.
 `L_surface` is the outer-face luminosity used for the grid energy budget.
 The time integral of the local photospheric flux can differ from the
 energy crossing that boundary. Sum `dE_escaped` for the latter, including

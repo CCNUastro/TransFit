@@ -114,7 +114,7 @@ def test_combined_model_has_no_photosphere_mode_option(model):
         )
 
 
-def test_nickel_follows_shock_deposition_then_bypasses_csm_cooling():
+def test_nickel_follows_shock_deposition_then_stays_at_the_terminal_comoving_position():
     state = IaCSMModel().calculate_light_curve(
         THETA, **OPTIONS, t_max_days=60., return_full=True, store_history=True,
     )
@@ -124,18 +124,15 @@ def test_nickel_follows_shock_deposition_then_bypasses_csm_cooling():
     assert np.ptp(initial_profile) > 0.
     np.testing.assert_array_equal(initial_profile, state["cooling_e_hist"][0])
     np.testing.assert_array_equal(initial_profile, state["exit_profile"]["e"])
-    before_exit = slice(None, exit_index + 1)
     after_exit = slice(exit_index + 1, None)
     ni = state["L_ni_ejecta"]
-    np.testing.assert_array_equal(state["L_ni_injected"][before_exit], ni[before_exit])
-    np.testing.assert_array_equal(state["L_ni_direct"][after_exit], ni[after_exit])
-    assert np.all(state["L_ni_direct"][before_exit] == 0.)
-    assert np.all(state["L_ni_injected"][after_exit] == 0.)
+    np.testing.assert_array_equal(state["L_ni_injected"], ni)
+    assert np.all(state["L_ni_direct"] == 0.)
     assert np.all(state["L_sh_heat"][after_exit] == 0.)
-    np.testing.assert_array_equal(
-        state["E_injected"][after_exit], state["E_injected"][exit_index],
-    )
-    np.testing.assert_array_equal(state["L_bol"], np.maximum(state["L_bol_diffusion"], 0.) + state["L_ni_direct"])
+    assert state["E_injected"][-1] > state["E_injected"][exit_index]
+    np.testing.assert_array_equal(state["ni_source_x"], state["shock_source_x"])
+    np.testing.assert_array_equal(state["L_bol"], np.maximum(state["L_bol_diffusion"], 0.))
+    np.testing.assert_allclose(state["L_bol"][exit_index+1], state["L_bol"][exit_index], rtol=1.e-6)
     dt = np.diff(np.r_[state["initial_time_s"], state["t_s"]])
     np.testing.assert_allclose(state["dE_ni_injected"][1:exit_index+1],
         .5*(ni[:exit_index]+ni[1:exit_index+1])*dt[1:exit_index+1], rtol=1.e-8)
@@ -162,8 +159,13 @@ def test_combined_model_matches_pure_csm_with_matched_inputs_and_zero_nickel():
     # zero-input limit with the unforced pure CSM transport path.
     pure = solve_source(params, theta, True, initial_ejecta_radius=.01 * R_SUN)
     assert np.all(combined["L_ni_ejecta"] == 0.)
-    for field in ("t_s", "E_rad", "luminosity_x", "T_eff", "R_ph", "R_out", "L_bol"):
+    # The combined model centers the interaction flux in time. The pure
+    # solver reports endpoint fluxes, but the physical transport is identical.
+    for field in ("t_s", "E_rad", "luminosity_x", "L_surface", "R_ph", "R_out", "E_escaped"):
         np.testing.assert_array_equal(combined[field], pure[field])
+    i = combined["shock_end_index"]
+    for field in ("T_eff", "L_bol"):
+        np.testing.assert_array_equal(combined[field][i:], pure[field][i:])
 
 
 def test_public_fit_enforces_main_branch_nickel_mass_coordinate(monkeypatch):
@@ -188,3 +190,22 @@ def test_public_fit_enforces_main_branch_nickel_mass_coordinate(monkeypatch):
     monkeypatch.setattr(api, "_run_sampler", probe_likelihood)
     result = tf.fit_bol(**fit, priors={"f_ni": (.1, .95)})
     assert result.best_params_raw["f_ni"] == .8
+
+
+def test_moving_midpoint_flux_late_decline():
+    # SN 2025wiu moving fit, rounded. Endpoint flux used to alternate by ~2%.
+    theta = (13.735, 1.826, .488, .0469, .389, 213.91, 1193000., .1, .2, .025,
+             2.99, .274, 0., 1000., 0., 10.)
+    state = CSMNiModel().calculate_light_curve(
+        theta, density_profile="broken_power_law",
+        nickel_R0=1., t_max_days=150./1.047, shock_rk_dx=theta[6]/theta[5]/5000.,
+        Nx=100, Ny=1000, return_full=True,
+    )
+    t = state["t_day"]
+    window = (t > 76.03) & (t < 118.03)
+    t, luminosity = t[window], state["L_bol"][window]
+    assert len(t) >= 25
+    weight = np.diff(t)[:-1] / (t[2:] - t[:-2])
+    linear = luminosity[:-2] + weight*(luminosity[2:] - luminosity[:-2])
+    assert np.max(np.abs(linear/luminosity[1:-1] - 1.)) < .0015
+    assert np.all(np.diff(luminosity[t > 90.]) < 0.)
