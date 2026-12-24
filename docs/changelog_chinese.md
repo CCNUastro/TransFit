@@ -19,13 +19,13 @@ TransFit 先调用 Ni 模块，计算由 ⁵⁶Ni 衰变链供能、从抛射物
 ```math
 L_{\mathrm{inj,CSM}}(t)=
 \begin{cases}
-L_{\mathrm{Ni,ej}}(t), & 0\le t<t_{\mathrm{in}},\\
-L_{\mathrm{Ni,ej}}(t)+L_{\mathrm{FS}}(t)+L_{\mathrm{RS}}(t), & t_{\mathrm{in}}\le t\le t_{\mathrm{exit}},\\
-L_{\mathrm{Ni,ej}}(t), & t>t_{\mathrm{exit}}.
+L_{\mathrm{Ni,ej}}(t), & 0 \le t \lt t_{\mathrm{in}},\\
+L_{\mathrm{Ni,ej}}(t)+L_{\mathrm{FS}}(t)+L_{\mathrm{RS}}(t), & t_{\mathrm{in}} \le t \le t_{\mathrm{exit}},\\
+L_{\mathrm{Ni,ej}}(t), & t \gt t_{\mathrm{exit}}.
 \end{cases}
 ```
 
-其中，$t_{\mathrm{in}}$ 是抛射物与 CSM 开始相互作用的时刻，$t_{\mathrm{exit}}$ 是正向激波穿出 CSM 外边界的时刻。
+其中，<i>t</i><sub>in</sub> 是抛射物与 CSM 开始相互作用的时刻，<i>t</i><sub>exit</sub> 是正向激波穿出 CSM 外边界的时刻。
 
 #### 计算热光变
 
