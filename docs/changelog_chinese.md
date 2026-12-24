@@ -6,47 +6,28 @@
 
 ## v0.3
 
-### 新增 CSM+Ni 模型
+### 新增 CSM+Ni 和 Ia-CSM 光变模型
 
-#### ⁵⁶Ni 的光度如何进入 CSM？
+TransFit 现在可以同时计算 ⁵⁶Ni 放射性衰变与抛射物撞击星周物质（CSM）产生的光变。
 
-Ni 模块先计算由 ⁵⁶Ni 衰变链供能、从抛射物逸出的总光度（`nickel.Lbol`）。
-它由抛射物光球的扩散光度和光球外放射性沉积产生的直接辐射组成。
+#### Ni 光度如何进入 CSM？
 
-```math
-L_{\mathrm{Ni,ej}}(t)
-= L_{\mathrm{ph,ej}}(t) + L_{\mathrm{direct,ej}}(t).
-```
+TransFit 先调用 Ni 模块，计算由 ⁵⁶Ni 衰变链供能、从抛射物逸出的光度 $L_{\mathrm{Ni,ej}}(t)$（`nickel.Lbol`）。
 
-这里的“直接”只表示辐射已在抛射物光球之外。激波穿出星周物质（CSM）前后，这两项都要经过 CSM 扩散。
-
-从激波首次接触 CSM 开始，记激波穿出 **CSM 外边界** 的时刻为 $t_{\mathrm{exit}}$。
-正、反向激波的加热功率分别为 $L_{\mathrm{FS}}$ 和 $L_{\mathrm{RS}}$。注入 CSM 的总功率为
+然后，CSM 模块将 Ni 辐射光度作为热源，在相互作用期间与正、反向激波的加热功率一起注入 CSM，求解辐射扩散方程。记正、反向激波的加热功率分别为 $L_{\mathrm{FS}}$ 和 $L_{\mathrm{RS}}$，则总注入功率为
 
 ```math
 L_{\mathrm{inj,CSM}}(t)=
 \begin{cases}
-L_{\mathrm{FS}}(t)+L_{\mathrm{RS}}(t)+L_{\mathrm{Ni,ej}}(t), & t\le t_{\mathrm{exit}},\\
+L_{\mathrm{Ni,ej}}(t), & 0\le t<t_{\mathrm{in}},\\
+L_{\mathrm{Ni,ej}}(t)+L_{\mathrm{FS}}(t)+L_{\mathrm{RS}}(t), & t_{\mathrm{in}}\le t\le t_{\mathrm{exit}},\\
 L_{\mathrm{Ni,ej}}(t), & t>t_{\mathrm{exit}}.
 \end{cases}
 ```
 
-观测到的热光度为
+其中，$t_{\mathrm{in}}$ 是抛射物与 CSM 开始相互作用的时刻，$t_{\mathrm{exit}}$ 是正向激波穿出 CSM 外边界的时刻。
 
-```math
-L_{\mathrm{bol}}(t)=
-\begin{cases}
-L_{\mathrm{diff,CSM}}(t), & t\le t_{\mathrm{exit}},\\
-L_{\mathrm{surface,CSM}}(t), & t>t_{\mathrm{exit}}.
-\end{cases}
-```
-
-- **穿出前及穿出时**，CSM 的扩散光度已包含 Ni 的贡献，激波越过光球时也不额外叠加 Ni 光度。
-- **穿出后**，抛射物光度在最后的共动沉积位置继续注入膨胀的 CSM。外表面光度包含持续注入及储存能量释放的贡献。
-
-#### 计算 CSM+Ni 热光变
-
-以下示例依次运行。先使用参数遍历图中的基准参数，计算默认双幂律抛射物的热光变。
+#### 计算热光变
 
 ```python
 import transfit as tf
@@ -57,21 +38,23 @@ params = dict(
     kappa_ej=0.1, kappa_csm=0.2, kappa_gamma=0.03,
     eps_fs=0.5, eps_rs=0.0, n=10, delta=0, T_floor=5000,
 )
-lc = tf.lightcurve_bol(model="csm+ni", params=params, z=0.0, t_max_days=200)
+
+lc = tf.lightcurve_bol(
+    model="csm+ni", params=params, z=0.0, t_max_days=200
+)
+
 t_days, L_bol = lc.t_days, lc.Lbol
 ```
 
-`t_days` 的单位为天，`L_bol` 的单位为 erg/s。`M_ni` 是初始 ⁵⁶Ni 质量（太阳质量），
-`f_ni` 是 Ni 混合区外缘的包围质量占抛射物总质量的比例，需满足 `M_ni <= f_ni * M_ej`。
+#### 选择抛射物密度分布
 
-#### 更改抛射物密度轮廓
+激波动力学和 Ni 辐射输运共用 `solver_kwargs["density_profile"]` 指定的抛射物密度分布。CSM 密度分布由 `params["s"]` 单独控制。
 
-在 `solver_kwargs` 中设置 `density_profile`。激波动力学和 Ni 辐射输运共用这一轮廓。
-`params` 中的 `s` 控制 CSM 密度分布。
+表格 1. 抛射物密度分布
 
-| `density_profile` | 抛射物密度轮廓 |
+| `density_profile` | 抛射物密度分布 |
 |---|---|
-| `"bpl"` 或 `"broken_power_law"` | 双幂律（默认），在 `params` 中用 `delta` 和 `n` 调整内外层指数 |
+| `"bpl"` 或 `"broken_power_law"` | 双幂律（默认），内外层指数分别为 `delta` 和 `n` |
 | `"uniform"` | 均匀密度 |
 | `"exponential"` 或 `"exp"` | 指数分布 |
 
@@ -88,25 +71,47 @@ lc_uniform = run_csm_ni("uniform")
 lc_exp = run_csm_ni("exponential")
 ```
 
-拟合时将选项放入 `model_kwargs={"solver_kwargs": {"density_profile": "uniform"}}`。
+拟合时通过以下方式指定密度分布。
+
+```python
+model_kwargs = {
+    "solver_kwargs": {
+        "density_profile": "uniform"
+    }
+}
+```
 
 #### 调用 Ia-CSM
 
-`ia_csm` 固定使用指数轮廓。下面沿用前面的 CSM 参数，显式指定 Ia 示例的抛射物质量、爆炸能量、Ni 质量、混合范围和反向激波效率。两种调用给出相同的光变。
+相同参数下，`ia_csm` 与采用指数抛射物的 `csm+ni` 给出相同的光变。以下示例沿用上面的 CSM 参数。
 
 ```python
-ia_params = dict(params, M_ej=1.4, E_sn=1.2, M_ni=0.6, f_ni=0.8, eps_rs=0.5)
+ia_params = dict(
+    params,
+    M_ej=1.4,
+    E_sn=1.2,
+    M_ni=0.6,
+    f_ni=0.8,
+    eps_rs=0.5
+)
 
 lc_ia = tf.lightcurve_bol(
-    model="ia_csm", params=ia_params, z=0.0, t_max_days=200,
+    model="ia_csm",
+    params=ia_params,
+    z=0.0,
+    t_max_days=200,
 )
+
 lc_equiv = tf.lightcurve_bol(
-    model="csm+ni", params=ia_params, z=0.0, t_max_days=200,
+    model="csm+ni",
+    params=ia_params,
+    z=0.0,
+    t_max_days=200,
     solver_kwargs={"density_profile": "exponential"},
 )
 ```
 
-[查看 CSM、CSM+Ni 和 Ia-CSM 的参数遍历图](csm_parameter_sweeps.md)
+[查看完整参数设置及 CSM、CSM+Ni 和 Ia-CSM 的参数遍历图](csm_parameter_sweeps.md)
 
 ### 多波段拟合支持 upper limit
 
