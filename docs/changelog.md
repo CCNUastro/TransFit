@@ -227,6 +227,8 @@ Fit metadata records the number of detections, limits using measured errors,
 limits using explicit `n`-sigma values, and limits using the default 5-sigma
 interpretation.
 
+**Jupyter tutorial** · [Fit the bolometric light curve of SN 2022erq with Ia-CSM](../examples/tutorial_sn2022erq.ipynb)
+
 ## v0.2
 
 ### What's new

@@ -225,6 +225,8 @@ data = tf.MultiBandData(
 拟合结果的 metadata 会分别记录 detection 数量、使用实际误差的 limit 数量、
 使用显式 `nσ` 的 limit 数量，以及使用默认 `5σ` 的 limit 数量。
 
+**Jupyter 教程** · [使用 Ia-CSM 拟合 SN 2022erq 的热光变曲线](../examples/tutorial_sn2022erq.ipynb)
+
 ## v0.2
 
 ### 本次更新
