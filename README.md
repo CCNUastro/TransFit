@@ -356,7 +356,8 @@ The profile determines the default initial ejecta radius (10 solar radii for
 BPL and uniform, 0.01 for exponential). Use `solver_kwargs["nickel_R0"]` to
 override it. The CSM inner radius must exceed this radius. `delta` and `n`
 control the BPL ejecta only. The combined models use the Nickel solver for
-ejecta emission and the pure CSM solver for radial diffusion and cooling. During
+ejecta emission and the pure CSM solver for radial diffusion and cooling.
+Before contact, ejecta light enters at the inner CSM boundary. During
 interaction, the emergent Ni luminosity enters the grid at the forward-shock
 deposition position. At forward-shock exit, the full radiation energy-density
 profile initializes the expanding CSM cooling calculation. Ni injection

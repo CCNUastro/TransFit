@@ -159,7 +159,7 @@ def _sample(q, face, surface, sampling, k):
 
 @numba.njit(cache=True)
 def _diffuse(dy, a, volume, face, outer_factor, beta, dx, deposition, history,
-             sampling=None, interaction_retry=None, terminal=None):
+             sampling=None, interaction_retry=None, terminal=None, contact_sample=None):
     """Conservative Crank-Nicolson for q=a**4 u. Sum(V*q) = a E.
 
     Use the original two backward Euler half steps at cooling onset.
@@ -233,6 +233,8 @@ def _diffuse(dy, a, volume, face, outer_factor, beta, dx, deposition, history,
             exit_q[:] = q
         if sampling is not None and k < end:
             new_flux = _sample(q, face, surface[k], sampling, k)
+            if contact_sample is not None and k+1 == contact_sample[0]:
+                contact_sample[1][0] = new_flux
             if terminal is not None:
                 # After the swap, new holds the previous state. Sample both
                 # endpoints at the same midpoint radius for moving Ni.
@@ -267,15 +269,36 @@ def solve_source(p, theta, return_full, *, store_history=False,
     # is faster than the approach to the surface in compact, heavy winds.
     offset = initial_ejecta_radius / sc["v_max"]
     grid = dict(p, t_max_days=p["t_max_days"] + offset/csm.DAY)
+    # Reserve part of Ny for diffusion from explosion to first contact.
+    # Match the quadratic ejecta grid, with at most a quarter of the budget.
+    contact = 0
+    if initial_ejecta_radius > 0.:
+        travel = (p["R_in"] - initial_ejecta_radius) / sc["v_max"]
+        horizon = max(p["t_max_days"]*csm.DAY, td*shock["y_end"] - offset)
+        contact = min(p["N_t"]//4, max(4, int(np.ceil(p["N_t"]*np.sqrt(travel/horizon)))))
+        grid["N_t"] -= contact
     y = _times(grid, shock, exit_power=4, cooling_power=12)
+    if contact:
+        early = travel * (np.arange(contact)/contact)**2
+        y = np.r_[(early + offset)/td, y]
     end = int(np.searchsorted(y, shock["y_end"]))
     a, beta, _, r, z, w = csm._build_expansion_profile(y, shock, p, sc)
     r = np.clip(r, 1., outer)
     r[end:] = outer
+    if contact:
+        # A stationary source at x=1 deposits only in the first volume.
+        # Repeated radii have zero swept width and hence zero shock heat.
+        r[:contact+1] = 1.
+        z[:contact] = 0.
+        w[:contact] = 0.
     if np.any(np.diff(r) < 0.):
         raise csm.NonPhysicalModelError("The forward shock must move outwards.")
     times = td*y - offset
     dy = np.diff(y)
+    if contact:
+        times[:contact] = early
+        times[contact] = travel
+        dy[:contact] = np.diff(times[:contact+1])/td
     ni_power = None
     shock_steps = None
     if nickel_luminosity is not None:
@@ -309,9 +332,11 @@ def solve_source(p, theta, return_full, *, store_history=False,
                            .5*(r[:end] + r[1:end+1]))
     sampling = _sampling(x, readout, buffer)
     interaction_retry = np.zeros(end, dtype=np.bool_)
+    contact_sample = (contact, np.zeros(1)) if contact and ni_power is not None else None
     details = {}
     heat, stored, flux, escaped, work, u, retry = _diffuse(
-        dy, a, volume, face, outer**(4.+s), beta, dx, deposition, hist, sampling, interaction_retry, terminal)
+        dy, a, volume, face, outer**(4.+s), beta, dx, deposition, hist, sampling, interaction_retry,
+        terminal, contact_sample)
     injected = np.cumsum(heat)*unit
     if shock_steps is None:
         shock_steps = heat
@@ -340,6 +365,9 @@ def solve_source(p, theta, return_full, *, store_history=False,
         mid_flux = sampling[-1]
         weight = dy[:end-1] / (dy[:end-1] + dy[1:end])
         diffusion[:end-1] = ((1.-weight)*mid_flux[:-1] + weight*mid_flux[1:])*unit/td
+    if contact_sample is not None:
+        # Do not interpolate shock light backwards across first contact.
+        diffusion[contact-1] = contact_sample[1][0]*unit/td
     diffusion[target == outer] = surface[target == outer]
     # Keep the signed diagnostic. Only outward luminosity powers the SED.
     lum = np.maximum(diffusion, 0.)
@@ -348,14 +376,16 @@ def solve_source(p, theta, return_full, *, store_history=False,
         details.update(ni_injection="moving", L_ni_ejecta=ni_power[1:],
                        L_ni_direct=np.zeros_like(lum), L_ni_injected=ni_power[1:],
                        ni_source_x=np.maximum(r[1:]-buffer, 1.),
-                       dE_ni_injected=ni_step, shock_start_day=times[0]/csm.DAY)
+                       dE_ni_injected=ni_step, shock_start_day=times[contact]/csm.DAY,
+                       pre_contact=np.arange(len(dy)) < contact-1)
     if not np.all(np.isfinite(lum)):
         raise csm.NonPhysicalModelError("Non-finite CSM luminosity.")
     temp, ph, rout = csm._photosphere(lum, a[1:], r[1:], phase, p, sc)
     temp[lum == 0.] = 0.
     if not return_full:
         return t, lum, temp, ph
-    powers = csm._precompute_sources(y, p, sc, y <= y[end], r, w)
+    active = (np.arange(len(y)) >= contact) & (y <= y[end])
+    powers = csm._precompute_sources(y, p, sc, active, r, w)
     interaction = dict(dE_heat=unit*shock_steps[:end], E_injected=injected[:end], dE_escaped=unit*escaped[:end],
                        E_heat=shock_energy[:end], E_escaped=radiated[:end],
                        E_remaining=internal[:end], residual=residual[:end])
@@ -375,7 +405,7 @@ def solve_source(p, theta, return_full, *, store_history=False,
         L_sh_step_average=unit*shock_steps/(dy*td),
         shock_source_buffer_x=buffer, shock_source_x=np.maximum(r[1:]-buffer, 1.),
         x_sh=r[1:], z_sh=z[1:], w_sh=w[1:], v_sh=w[1:]*sc["v_max"], expansion_factor=a[1:],
-        shock_active=y[1:] <= y[end],
+        shock_active=active[1:],
         shock_end_index=end-1, shock_end_day=t[end-1]/csm.DAY,
         extra_steps=len(t)-p["N_t"], radiative_phase_code=phase, cooling_phase=phase==2,
         diffusion_boundary_crossing_day=shock["t_diff_end_days"]-offset/csm.DAY,

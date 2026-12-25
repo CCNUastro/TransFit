@@ -42,7 +42,8 @@ class CSMNiModel:
     ):
         """Solve the interaction and cooling stages on one radial CSM grid.
 
-        Ejecta light follows the moving shock source and continues at its
+        Ejecta light enters the inner face before contact, then follows
+        the moving shock source and continues at its
         final comoving position during cooling. Use time-centered local
         fluxes before exit and the outer surface flux from exit onward.
         """

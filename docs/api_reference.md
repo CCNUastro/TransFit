@@ -569,6 +569,12 @@ cells along the shock path. Radiation diffuses on both sides of the shock
 with a zero-flux inner face. At exit shock heating stops and the entire stored
 profile cools through expansion, adiabatic work and diffusion.
 
+Before contact, the combined models supply ejecta light at the inner CSM
+boundary from explosion, neglecting propagation time across the gap.
+The first returned sample ends the first diffusion interval. The contact
+node uses the instantaneous flux to avoid mixing in later shock heating.
+The pre-contact steps share the Ny budget and use at most one quarter of it.
+
 Both shock heating and the emergent nickel-powered ejecta luminosity enter
 the diffusion grid through shock exit, including after the shock reaches
 the photosphere. Power is evaluated at the shock and deposited 1% of the

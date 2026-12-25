@@ -209,3 +209,56 @@ def test_moving_midpoint_flux_late_decline():
     linear = luminosity[:-2] + weight*(luminosity[2:] - luminosity[:-2])
     assert np.max(np.abs(linear/luminosity[1:-1] - 1.)) < .0015
     assert np.all(np.diff(luminosity[t > 90.]) < 0.)
+
+
+@pytest.mark.parametrize("profile", ["uniform", "broken_power_law", "exponential"])
+def test_inner_ni_before_contact_and_no_shock_leakage(profile):
+    theta = [5., .2, .1, 1., .2, 9900., 29800., .1, .2, .03, 2., .5, .2, 5000.]
+    options = dict(density_profile=profile, nickel_R0=1., return_full=True,
+                   store_history=True, Nx=100, Ny=1000, t_max_days=150.)
+    engine = CSMNiModel()
+    d = engine.calculate_light_curve(theta, **options)
+    j = np.flatnonzero(d["shock_active"])[0]
+    assert d["initial_time_s"] == 0.
+    assert 0 < j < d["shock_end_index"]
+    assert d["t_day"][j] == d["shock_start_day"]
+    assert np.all(np.diff(d["t_day"]) > 0.)
+    assert len(d["t_day"]) == 1000 + d["extra_steps"]
+    np.testing.assert_array_equal(d["pre_contact"], d["t_day"] < d["shock_start_day"])
+    np.testing.assert_array_equal(d["ni_source_x"][:j+1], 1.)
+    np.testing.assert_array_equal(d["L_sh_heat"][:j], 0.)
+    np.testing.assert_array_equal(d["E_heat"][:j+1], 0.)
+    assert d["E_heat"][j+1] > 0.
+    assert d["E_rad"][j] > 0. and d["E_escaped"][j] > 0.
+    dt = np.diff(np.r_[0., d["t_s"][:j+1]])
+    ni = np.r_[0., d["L_ni_ejecta"][:j+1]]
+    injected = np.cumsum(.5*(ni[:-1]+ni[1:])*dt)
+    np.testing.assert_allclose(d["E_rad"][:j+1]+d["E_escaped"][:j+1], injected, rtol=1.e-11)
+
+    # Neither the contact sample nor earlier times can see future shock heating.
+    no_shock = theta.copy()
+    no_shock[11:13] = [0., 0.]
+    ni_only = engine.calculate_light_curve(no_shock, **options)
+    np.testing.assert_array_equal(d["L_bol"][:j+1], ni_only["L_bol"][:j+1])
+    np.testing.assert_array_equal(d["interaction_e_hist"][:j+2],
+                                  ni_only["interaction_e_hist"][:j+2])
+    theta[2] = 0.
+    shock_only = engine.calculate_light_curve(theta, **options)
+    np.testing.assert_array_equal(shock_only["L_bol"][:j+1], 0.)
+    np.testing.assert_array_equal(shock_only["E_injected"][:j+1], 0.)
+
+
+def test_public_precontact_predictions_use_diffused_light():
+    params = dict(M_ej=5., E_sn=.2, M_ni=.1, f_ni=1., M_csm=.2, R_csm_in=9900.,
+                  R_csm_out=29800., s=2., kappa_ej=.1, kappa_csm=.2, kappa_gamma=.03,
+                  eps_fs=.5, eps_rs=.2, T_floor=5000.)
+    args = dict(model="csm+ni", params=params, z=0.01, t_max_days=150.,
+                solver_kwargs=dict(nickel_R0=1., density_profile="uniform"))
+    # Contact is later than day 30 in the rest frame.
+    t = np.array([10., 20.])
+    bol = tf.predict_bol(**args, t_days=t)
+    flux = tf.predict_multiband(**args, t_days=t, band=["r", "r"],
+                                filters={"r": "sdss.r"}, y_kind="flux")
+    for values in (bol, flux):
+        assert np.all(np.isfinite(values) & (values > 0.))
+    assert np.isnan(tf.predict_bol(**args, t_days=[-1.])[0])
