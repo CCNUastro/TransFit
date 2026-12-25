@@ -109,6 +109,7 @@ def upper_limit_gaussian_cdf_lnlike(
     y_err: np.ndarray,
     upper_limit_nsigma: np.ndarray | None = None,
     default_nsigma: float = DEFAULT_UPPER_LIMIT_NSIGMA,
+    zero_flux: np.ndarray | None = None,
 ) -> float:
     """One-sided Gaussian-CDF likelihood for non-detection limits.
 
@@ -117,6 +118,7 @@ def upper_limit_gaussian_cdf_lnlike(
     the reported detection significance. When both are missing, the limit is
     interpreted as a ``default_nsigma`` detection threshold.
 
+    zero_flux marks confirmed dark epochs only, never missing coverage.
     Magnitude limits are evaluated through the model-to-limit flux ratio, so
     the result does not depend on the magnitude zero point.
     """
@@ -144,7 +146,10 @@ def upper_limit_gaussian_cdf_lnlike(
     default_nsigma = float(default_nsigma)
     if not np.isfinite(default_nsigma) or default_nsigma <= 0.0:
         raise ValueError("default_nsigma must be finite and > 0.")
-    if np.any(~np.isfinite(y_limit)) or np.any(~np.isfinite(y_model)):
+    dark = np.zeros(y_model.size, bool) if zero_flux is None else np.asarray(zero_flux, bool).reshape(-1)
+    if dark.size != y_model.size:
+        raise ValueError("zero_flux must have the same length as y_model.")
+    if np.any(~np.isfinite(y_limit)) or np.any(~np.isfinite(y_model) & ~dark):
         return -np.inf
     if np.any(np.isinf(y_err)) or np.any(np.isfinite(y_err) & (y_err <= 0.0)):
         return -np.inf
@@ -177,5 +182,6 @@ def upper_limit_gaussian_cdf_lnlike(
     if np.any(~np.isfinite(sigma_ratio)) or np.any(sigma_ratio <= 0.0):
         return -np.inf
 
+    model_to_limit[dark] = 0.0
     z = (1.0 - model_to_limit) / sigma_ratio
     return float(np.sum(log_ndtr(z)))

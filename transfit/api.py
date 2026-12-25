@@ -1025,9 +1025,10 @@ def lightcurve_bol(
         if transport is not None
         else np.ones(np.asarray(Lbol).shape, dtype=bool)
     )
+    allow_dark = _zero_initial_luminosity(model, model_vector, transport)
     _validate_solved_state(
         Lbol, Teff, Rph, photosphere_valid if transport is not None else None,
-        allow_dark=model in _CSM_MODELS,
+        allow_dark=allow_dark,
     )
     t_days = _t_grid_days_from_ts(t_s, z=z)
     if transport is not None:
@@ -1048,6 +1049,48 @@ def lightcurve_bol(
     if include_surface:
         return BolometricLCWithSurface(**fields, L_surface=state["L_surface"])
     return BolometricLC(**fields)
+
+
+def _zero_initial_luminosity(model, model_vector, transport):
+    if model == "magnetar":
+        return _model_values_from_vector(model, model_vector)["E_Th_in"] == 0.
+    if model == "nickel":
+        return getattr(transport, "zero_initial_luminosity", False)
+    return model in _CSM_MODELS or model == "magnetar_ni"
+
+
+def _prediction_state(model, engine, model_vector, *, z, **kwargs):
+    """Return the solved state and the last known initially dark time in observer days."""
+    if model == "csm":
+        # Pure interaction starts at first contact, after a dark flight time.
+        full = _solve_state(engine, model_vector, z=z, return_full=True, **kwargs)
+        contact = full["initial_time_s"] * (1. + z) / DAY
+        return full["t_s"], full["L_bol"], full["T_eff"], full["R_ph"], None, contact
+
+    state = _solve_state(engine, model_vector, z=z, **kwargs)
+    dark = _zero_initial_luminosity(model, model_vector, state[4])
+    return (*state, 0. if dark else None)
+
+
+def _interp_transient(grid, values, times, *, zero_until, magnitude=False, fill):
+    """Anchor only known dark intervals, without adding a solver step."""
+    early = None
+    if zero_until is not None and grid[0] > zero_until:
+        early = (times >= 0.) & (times < grid[0])
+    query = np.where(early, grid[0], times) if early is not None else times
+    result = interp_fit(
+        grid, values, query, yscale="linear" if magnitude else "log10",
+        fill=fill, preserve_zero=zero_until is not None,
+    )
+    if early is not None and np.any(early):
+        # The first interval is linear in luminosity or F_nu, never in magnitude.
+        fraction = np.maximum(times[early] - zero_until, 0.) / (grid[0] - zero_until)
+        if magnitude:
+            with np.errstate(divide="ignore"):
+                result[early] = np.where(fraction > 0., values[0] - 2.5*np.log10(fraction), np.nan)
+        else:
+            result[early] = values[0] * fraction
+    return result
 
 
 def predict_bol(
@@ -1081,25 +1124,22 @@ def predict_bol(
     model_vector = _resolve_forward_params(model, params=params, allow_missing_tfloor=True)
     solver = _resolve_solver_kwargs(solver_kwargs, model=model)
     z = ctx.distance.get_z()
-    t_s, Lbol, Teff, Rph, transport = _solve_state(
-        engine, model_vector, **solver, t_max_days_obs=t_max_days, z=z
+    t_s, Lbol, Teff, Rph, transport, zero_until = _prediction_state(
+        model, engine, model_vector, **solver, t_max_days_obs=t_max_days, z=z
     )
+    allow_dark = zero_until is not None
     _validate_solved_state(
         Lbol,
         Teff,
         Rph,
         None if transport is None else transport.photosphere_valid,
-        allow_dark=model in _CSM_MODELS,
+        allow_dark=allow_dark,
     )
     t_grid_days = _t_grid_days_from_ts(t_s, z=z)
 
-    return interp_fit(
-        t_grid_days,
-        np.asarray(Lbol, float),
-        np.asarray(t_days, float),
-        yscale="log10",
-        fill=interp_fill,
-        preserve_zero=model in _CSM_MODELS,
+    return _interp_transient(
+        t_grid_days, np.asarray(Lbol, float), np.asarray(t_days, float),
+        zero_until=zero_until, fill=interp_fill,
     )
 
 
@@ -1161,15 +1201,16 @@ def lightcurve_multiband(
     t_s, Lbol, Teff, Rph, transport = _solve_state(
         engine, model_vector, **solver, t_max_days_obs=t_max_days, z=z
     )
+    allow_dark = _zero_initial_luminosity(model, model_vector, transport)
     _validate_solved_state(
         Lbol,
         Teff,
         Rph,
         None if transport is None else transport.photosphere_valid,
-        allow_dark=model in _CSM_MODELS,
+        allow_dark=allow_dark,
     )
     t_days = _t_grid_days_from_ts(t_s, z=z)
-    if model in _CSM_MODELS and type(sed) is BlackbodySED:
+    if allow_dark and type(sed) is BlackbodySED:
         sed = replace(sed, allow_zero_flux=True)
     y_grid = _evaluate_multiband_solved_state(
         model=model,
@@ -1254,18 +1295,19 @@ def predict_multiband(
         allow_missing_tfloor=False,
     )
     DL_cm = ctx.distance.get_DL_cm()
-    t_s, Lbol, Teff, Rph, transport = _solve_state(
-        engine, model_vector, **solver, t_max_days_obs=t_max_days, z=z
+    t_s, Lbol, Teff, Rph, transport, zero_until = _prediction_state(
+        model, engine, model_vector, **solver, t_max_days_obs=t_max_days, z=z
     )
+    allow_dark = zero_until is not None
     _validate_solved_state(
         Lbol,
         Teff,
         Rph,
         None if transport is None else transport.photosphere_valid,
-        allow_dark=model in _CSM_MODELS,
+        allow_dark=allow_dark,
     )
     t_grid_days = _t_grid_days_from_ts(t_s, z=z)
-    if model in _CSM_MODELS and type(sed) is BlackbodySED:
+    if allow_dark and type(sed) is BlackbodySED:
         sed = replace(sed, allow_zero_flux=True)
     y_grid = _evaluate_multiband_solved_state(
         model=model,
@@ -1282,20 +1324,15 @@ def predict_multiband(
         mag_system=ctx.mag_system,
         extinction=extinction_spec,
     )
-    itp_yscale = "linear" if ctx.y_kind == "mag" else "log10"
 
     out = np.empty_like(t_days, float)
     for i, b in enumerate(uniq):
         idx = np.where(band == b)[0]
         if idx.size == 0:
             continue
-        out[idx] = interp_fit(
-            t_grid_days,
-            np.asarray(y_grid[i], float),
-            t_days[idx],
-            yscale=itp_yscale,
-            fill=interp_fill,
-            preserve_zero=model in _CSM_MODELS,
+        out[idx] = _interp_transient(
+            t_grid_days, np.asarray(y_grid[i], float), t_days[idx],
+            magnitude=ctx.y_kind == "mag", zero_until=zero_until, fill=interp_fill,
         )
     return out
 
@@ -1790,6 +1827,27 @@ class _MultibandPredictor:
             **self.model_kwargs_pred,
         )
 
+    def predict_with_limits(self, params, t_eval, upper):
+        """Return predictions and a mask of physically dark upper limits."""
+        dark = upper & (t_eval < 0.)
+        if np.any(dark):
+            # Do not extrapolate upper limits before explosion.
+            values = np.full(t_eval.shape, np.nan)
+            keep = ~dark
+            if np.any(keep):
+                values[keep] = replace(self, band=self.band[keep])(params, t_eval[keep])
+        else:
+            values = self(params, t_eval)
+
+        if self.y_kind == "mag":
+            # Undefined magnitude alone cannot distinguish zero from missing data.
+            check = upper & ~dark & np.isnan(values)
+            if np.any(check):
+                flux_predictor = replace(self, band=self.band[check], y_kind="flux",
+                                         interp_fill_fit="nan")
+                dark[check] = flux_predictor(params, t_eval[check]) == 0.
+        return values, dark
+
 
 @dataclass(frozen=True)
 class _BolometricPredictor:
@@ -1861,18 +1919,22 @@ class _FitLnProb:
         # y_model_shifted(t_obs) = y_model_raw(t_obs + t_shift)
         t_eval = self.t_obs + t_shift
 
+        upper = np.asarray(self.is_upper_limit, bool)
+        dark = np.zeros_like(upper)
         try:
-            y_mod = self.predictor(model_params, t_eval)
+            if np.any(upper) and isinstance(self.predictor, _MultibandPredictor):
+                y_mod, dark = self.predictor.predict_with_limits(model_params, t_eval, upper)
+            else:
+                y_mod = self.predictor(model_params, t_eval)
         except NonPhysicalModelError:
             return -np.inf
 
         y_mod = np.asarray(y_mod, float).reshape(-1)
         if y_mod.size != np.asarray(self.t_obs).size:
             return -np.inf
-        if np.any(~np.isfinite(y_mod)):
+        if np.any(~np.isfinite(y_mod) & ~dark):
             return -np.inf
 
-        upper = np.asarray(self.is_upper_limit, bool)
         detection = ~upper
 
         lnlike_detection = 0.0
@@ -1893,6 +1955,7 @@ class _FitLnProb:
                 y_kind=self.likelihood_y_kind,
                 y_limit=self.y_obs[upper],
                 y_model=y_mod[upper],
+                zero_flux=dark[upper],
                 y_err=self.y_err[upper],
                 upper_limit_nsigma=self.upper_limit_nsigma[upper],
             )
@@ -2140,12 +2203,13 @@ def _resolve_fit_t_max_days(
     names_all: Sequence[str],
     bounds_all: np.ndarray,
     fixed: Dict[str, float],
+    model: str = "",
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """
     Ensure fit-time model grids cover all possible t_obs + t_shift values.
 
     Explicit user values are accepted when they cover the allowed time range.
-    Automatic values add a small padding for interpolation/plot reuse.
+    Automatic horizons and exact CSM+Ni endpoint matches include padding.
     """
     mk = dict(model_kwargs or {})
     t_max_obs = float(np.nanmax(np.asarray(t_obs, float)))
@@ -2164,6 +2228,9 @@ def _resolve_fit_t_max_days(
                 "model_kwargs['t_max_days'] is too small for data.t_days and the allowed t_shift range. "
                 f"Need at least {required:.6g} observer-frame days, got {user_t_max:.6g}."
             )
+        # Avoid placing the last shifted observation on a rounded grid boundary.
+        if model in CSM_NI_MODELS and user_t_max <= required + 1.e-12:
+            user_t_max = required + _FIT_T_MAX_DAYS_PADDING
         mk["t_max_days"] = user_t_max
         return mk, dict(
             t_max_days=user_t_max,
@@ -2299,6 +2366,7 @@ def fit_multiband(
     _validate_csm_ni_fit_bounds(model, names_all, bounds_all, fixed)
     model_kwargs_pred, tmax_meta = _resolve_fit_t_max_days(
         model_kwargs_pred,
+        model=model,
         t_obs=t_obs,
         names_all=names_all,
         bounds_all=bounds_all,
@@ -2517,6 +2585,7 @@ def fit_bol(
     _validate_csm_ni_fit_bounds(model, names_all, bounds_all, fixed)
     model_kwargs_pred, tmax_meta = _resolve_fit_t_max_days(
         model_kwargs_pred,
+        model=model,
         t_obs=t_obs,
         names_all=names_all,
         bounds_all=bounds_all,

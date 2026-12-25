@@ -53,6 +53,7 @@ class NickelTransportState:
     Rhom: np.ndarray
     photosphere_valid: np.ndarray
     density_profile: str
+    zero_initial_luminosity: bool = False
 
 # -----------------------------------------------------------------------------
 # Core solver functions (Numba JIT)
@@ -1122,6 +1123,7 @@ def _calculate_uniform_legacy_transport(
         Rhom=np.asarray(R_hom, float),
         photosphere_valid=np.ones(Ny, dtype=bool),
         density_profile="uniform",
+        zero_initial_luminosity=E_Th_in == 0.,
     )
 
 
@@ -1481,6 +1483,10 @@ class NickelModel:
             Rhom=np.asarray(R_hom, float),
             photosphere_valid=np.asarray(photosphere_valid, bool),
             density_profile=density_profile,
+            # Mixed nickel outside the initial photosphere radiates directly.
+            zero_initial_luminosity=bool(
+                E_Th_in == 0. and (xi0 == 0. or q_heat <= q_photosphere[0])
+            ),
         )
 
     def calculate_light_curve(self, theta, **kwargs):

@@ -369,3 +369,177 @@ def test_plot_fit_multiband_marks_upper_limits(monkeypatch):
     assert upper_line.get_marker() == "v"
     assert np.asarray(upper_line.get_xdata(), float).tolist() == [2.0, 3.0]
     assert np.asarray(upper_line.get_ydata(), float).tolist() == [21.0, 22.0]
+
+
+_MAG = dict(M_ej=3., v_ej=1., P_ms=4., B14=1., f_mag=.8, kappa=.12,
+            kappa_gamma=.03, T_floor=4500.)
+_CSM = dict(M_ej=5., E_sn=1., M_csm=1., R_csm_out=10000., kappa=.34,
+            s=2., eps_sh=.8, T_floor=5000.)
+
+
+_INTERACTION_NI = dict(M_ej=1.4, E_sn=1.2, M_ni=.5, f_ni=.8, M_csm=5.,
+                       R_csm_in=100., R_csm_out=29800., s=2., kappa_ej=.1,
+                       kappa_csm=.2, kappa_gamma=.03, eps_fs=.5, eps_rs=.2, T_floor=5000.)
+
+
+@pytest.mark.parametrize("kind", ["flux", "mag"])
+@pytest.mark.parametrize("model,params,epoch", [
+    ("csm+ni", _INTERACTION_NI, -1.),
+    ("csm+ni", _INTERACTION_NI, 1.),
+    ("ia_csm", _INTERACTION_NI, -1.),
+    ("nickel", dict(PARAMS_NI, E_Th_in=0.), -1.),
+    ("magnetar", dict(_MAG, E_Th_in=0., R_0=10.), -1.),
+    ("magnetar_ni", dict(_MAG, M_ni=.08, f_ni=.2), -1.),
+    ("csm", _CSM, -1.),
+])
+def test_dark_limits(monkeypatch, kind, model, params, epoch):
+    params = {k: v for k, v in params.items() if k != "t_shift"}
+    args = dict(model=model, z=.01, filters={"r": "sdss.r"})
+    t = np.array([10., epoch])
+    band = np.array(["r", "r"])
+    flux = tf.predict_multiband(**args, params=params, t_days=t, band=band,
+                                t_max_days=100., y_kind="flux")
+    if epoch < 0:
+        assert np.isnan(flux[1])
+    else:
+        assert flux[1] == 0.
+    pred = tf.predict_multiband(**args, params=params, t_days=t, band=band,
+                                t_max_days=100., y_kind=kind)
+    assert np.isfinite(pred[0])
+    err, limit = (.1, 22.) if kind == "mag" else (1.e-38, 1.e-28)
+    calls = []
+
+    def capture(*, lnprob, **kwargs):
+        calls.append(lnprob)
+        return np.array([[0.]]), np.array([0.]), {}, "fake"
+
+    monkeypatch.setattr(api, "_run_sampler", capture)
+    for n in (1, 2):
+        data = tf.MultiBandData(t_days=t[:n] - 1., band=band[:n],
+                                y=np.array([pred[0], limit])[:n],
+                                yerr=np.array([err, np.nan])[:n],
+                                is_upper_limit=np.array([False, True])[:n],
+                                upper_limit_nsigma=np.array([np.nan, 5.])[:n])
+        tf.fit_multiband(**args, data=data, y_kind=kind, fixed=params,
+                         priors={"t_shift": (0., 5.)}, model_kwargs={"t_max_days": 100.})
+    base, both = calls
+    # Sample a nonzero shift so the effective model ages are +10 and +/-1.
+    shift = np.array([1.])
+    baseline = base(shift)
+    assert np.isfinite(baseline)
+    assert both(shift) - baseline == pytest.approx(log_ndtr(5.), abs=1.e-12)
+
+    from dataclasses import replace
+
+    # The origin and first time interval are now covered.
+    gap = replace(both, t_obs=np.array([9., -1. + 1.e-12]))
+    assert gap(shift) - baseline == pytest.approx(log_ndtr(5.), abs=1.e-12)
+    origin = replace(both, t_obs=np.array([9., -1.]))
+    assert origin(shift) - baseline == pytest.approx(log_ndtr(5.), abs=1.e-12)
+    late = replace(both, t_obs=np.array([9., 100.]))
+    assert late(shift) == -np.inf
+    if epoch < 0:
+        # The same observed limit moves into the gap as t_shift increases.
+        assert np.isfinite(both(np.array([2. + 1.e-12])))
+        detection = replace(both, is_upper_limit=np.zeros(2, bool),
+                            y_err=np.array([err, err]))
+        assert detection(shift) == -np.inf
+
+
+@pytest.mark.parametrize("model", ["csm+ni", "ia_csm"])
+def test_dark_origin_interpolates_in_flux(model):
+    params = dict(M_ej=1.4, E_sn=1.2, M_ni=.5, f_ni=.8, M_csm=.2,
+                  R_csm_in=9900., R_csm_out=29800., s=2., kappa_ej=.1,
+                  kappa_csm=.2, kappa_gamma=.03, eps_fs=.5, eps_rs=.2, T_floor=5000.)
+    args = dict(model=model, params=params, z=.01, t_max_days=100.)
+    lc = tf.lightcurve_bol(**args)
+    first = lc.t_days[0]
+    t = np.array([0., first/2, first, 10.])
+    bol = tf.predict_bol(**args, t_days=t, interp_fill="raise")
+    assert bol[0] == 0.
+    np.testing.assert_allclose(bol[1:3], [lc.Lbol[0]/2, lc.Lbol[0]], atol=0.)
+    bands = dict(t_days=t, band=["r"]*4, filters={"r": "sdss.r"})
+    flux = tf.predict_multiband(**args, **bands, y_kind="flux")
+    mag = tf.predict_multiband(**args, **bands, y_kind="mag")
+    assert flux[0] == 0. and np.isnan(mag[0])
+    assert flux[1] == flux[2]/2
+    if flux[2] > 0.:
+        assert mag[1] - mag[2] == pytest.approx(2.5*np.log10(2.))
+    else:
+        assert np.isnan(mag[1])
+    assert np.isnan(tf.predict_bol(**args, t_days=[-1.])[0])
+
+
+def test_positive_first_sample_is_interpolated_in_linear_flux():
+    grid = np.array([2., 3.])
+    q = np.array([0., 1., 2.])
+    f = api._interp_transient(grid, np.array([8., 10.]), q, zero_until=0., fill="nan")
+    np.testing.assert_allclose(f, [0., 4., 8.])
+    m = api._interp_transient(grid, np.array([20., 19.]), q, zero_until=0.,
+                              magnitude=True, fill="nan")
+    assert np.isnan(m[0])
+    assert m[1] == pytest.approx(20. + 2.5*np.log10(2.))
+    assert m[2] == 20.
+
+
+@pytest.mark.parametrize("fixed", [{}, {"t_shift": 10.}])
+def test_horizon_strictly_beyond_last_shifted_epoch(fixed):
+    args = dict(model="ia_csm", t_obs=np.array([200., -1., 10.]), names_all=["t_shift"],
+                bounds_all=np.array([[0., 30.]]), fixed=fixed)
+    required = 200. + fixed.get("t_shift", 30.)
+    for options in ({}, {"t_max_days": required}):
+        kw, meta = api._resolve_fit_t_max_days(options, **args)
+        assert kw["t_max_days"] == required + 20.
+        assert meta["t_max_days"] == kw["t_max_days"]
+    with pytest.raises(ValueError, match="too small"):
+        api._resolve_fit_t_max_days({"t_max_days": required - 1.}, **args)
+
+
+@pytest.mark.parametrize("model,params,solver", [
+    ("nickel", dict(PARAMS_NI, E_Th_in=0.), {"density_profile": profile})
+    for profile in ("uniform", "bpl", "exponential")
+] + [
+    ("magnetar", dict(_MAG, E_Th_in=0., R_0=10.), {}),
+    ("magnetar_ni", dict(_MAG, M_ni=.08, f_ni=.2), {}),
+    ("csm", _CSM, {}),
+])
+def test_initial_dark_interval(model, params, solver):
+    args = dict(model=model, params=params, z=.1, t_max_days=100., solver_kwargs=solver)
+    lc = tf.lightcurve_bol(**args)
+    start = 0.
+    if model == "csm":
+        vector = api._resolve_forward_params(model, params=params, allow_missing_tfloor=True)
+        full = api._solve_state(api._get_engine(model), vector, z=.1, t_max_days_obs=100.,
+                                return_full=True, **api._resolve_solver_kwargs({}, model=model))
+        start = full["scales"]["t_in"] * 1.1 / api.DAY
+        assert 0. < start < lc.t_days[0]
+    first = lc.t_days[0]
+    times = np.array([0., start/2, start, (start+first)/2, first])
+    bol = tf.predict_bol(**args, t_days=times, interp_fill="raise")
+    np.testing.assert_array_equal(bol[:3], 0.)
+    np.testing.assert_allclose(bol[3:], [lc.Lbol[0]/2, lc.Lbol[0]], atol=0.)
+    bands = dict(t_days=times, band=["r"]*5, filters={"r": "sdss.r"})
+    flux = tf.predict_multiband(**args, **bands, y_kind="flux")
+    mag = tf.predict_multiband(**args, **bands, y_kind="mag")
+    np.testing.assert_array_equal(flux[:3], 0.)
+    assert np.isnan(mag[:3]).all()
+    np.testing.assert_allclose(flux[3], flux[4]/2, atol=0.)
+    if flux[4] > 0.:
+        assert mag[3] - mag[4] == pytest.approx(2.5*np.log10(2.))
+    assert np.isnan(tf.predict_bol(**args, t_days=[-1., 101.])).all()
+
+
+@pytest.mark.parametrize("model,params,solver", [
+    ("nickel", PARAMS_NI, {"density_profile": "uniform"}),
+    ("magnetar", dict(_MAG, E_Th_in=1., R_0=10.), {}),
+    ("nickel", dict(PARAMS_NI, E_Th_in=0., f_ni=1.), {"density_profile": "bpl"}),
+    ("nickel", dict(PARAMS_NI, E_Th_in=0., f_ni=1.), {"density_profile": "exponential"}),
+])
+def test_nonzero_initial_energy_or_direct_light_is_not_anchored(model, params, solver):
+    args = dict(model=model, params=params, z=.01, t_max_days=100., solver_kwargs=solver)
+    lc = tf.lightcurve_bol(**args)
+    times = [0., lc.t_days[0]/2]
+    assert np.isnan(tf.predict_bol(**args, t_days=times)).all()
+    flux = tf.predict_multiband(**args, t_days=times, band=["r"]*2,
+                                filters={"r": "sdss.r"}, y_kind="flux")
+    assert np.isnan(flux).all()
