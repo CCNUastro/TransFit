@@ -165,7 +165,7 @@ def _q_profile_moment_scalar_numba(
 
 
 def _legacy_uniform_ni_source_profile(x_vals, x_heat, xi0):
-    """Return the exact historical control-volume Uniform Ni source."""
+    """Deposit each mixed shell mass using the Uniform diffusion weights."""
     x_vals = np.asarray(x_vals, dtype=float)
     source_profile = np.zeros_like(x_vals)
     if xi0 <= 0.0 or x_heat <= x_vals[0] or x_vals.size < 3:
@@ -186,8 +186,9 @@ def _legacy_uniform_ni_source_profile(x_vals, x_heat, xi0):
     mixed_mass[active] = (
         mixed_upper[active] ** 3 - lower[active] ** 3
     ) / 3.0
-    cell_volume = (upper**3 - lower**3) / 3.0
-    source_profile[1:-1] = float(xi0) * mixed_mass / cell_volume
+    # The divergence stencil telescopes when weighted by x_i**2 * dx.
+    weights = x_inner**2 * (x_vals[1] - x_vals[0])
+    source_profile[1:-1] = float(xi0) * mixed_mass / weights
     return source_profile
 
 
@@ -799,10 +800,10 @@ def _fast_time_loop_uniform_legacy_numba(
     e_initial,
     Lfac,
 ):
-    """Run the historical Crank--Nicolson Uniform outer-boundary solve."""
-    implicit_weight = 0.5
+    """Advance Uniform diffusion with Crank--Nicolson and implicit damping."""
     e_now = e_initial.copy()
     e_next = np.empty_like(e_now)
+    mid = np.empty_like(e_now)
     L_bol_out = np.zeros(Ny)
 
     a = np.zeros(Nx + 1)
@@ -821,40 +822,46 @@ def _fast_time_loop_uniform_legacy_numba(
         fR_now = fR_vals[time_index]
         fR_next = fR_vals[time_index + 1]
 
-        b_diag[i_mid] = 1.0 + implicit_weight * fR_next * (
-            upper_coeff + lower_coeff
+        # Both implicit half steps together use the same trapezoidal source as CN.
+        half_heat = 0.25 * dy * (
+            fR_now * heat_vals[time_index] + fR_next * heat_vals[time_index + 1]
         )
-        c_up[i_mid] = -implicit_weight * fR_next * upper_coeff
-        a[i_mid] = -implicit_weight * fR_next * lower_coeff
+        # Rannacher startup damps the initial thermal profile's boundary mismatch.
+        # Otherwise try CN first and retry from e_now if any energy goes negative.
+        first_stage = 1 if time_index == 0 and e_initial[1] > 0.0 else 0
+        for stage in range(first_stage, 3):
+            if stage == 1:
+                expansion = 0.5 * (fR_now + fR_next)
+                boundary = f_ob_vals[0] * expansion**2
+            else:
+                expansion = fR_next
+                boundary = f_ob_vals[time_index + 1]
 
-        b_diag[0] = -1.0
-        c_up[0] = 1.0
-        a[0] = 0.0
+            b_diag[i_mid] = 1.0 + 0.5 * expansion * (upper_coeff + lower_coeff)
+            c_up[i_mid] = -0.5 * expansion * upper_coeff
+            a[i_mid] = -0.5 * expansion * lower_coeff
+            b_diag[0] = -1.0
+            c_up[0] = 1.0
+            b_diag[Nx] = dx - boundary
+            a[Nx] = boundary
 
-        b_diag[Nx] = dx - f_ob_vals[time_index + 1]
-        a[Nx] = f_ob_vals[time_index + 1]
-        c_up[Nx] = 0.0
+            if stage == 0:
+                rhs[i_mid] = (
+                    e_now[i_mid] + 2.0 * half_heat * source_inner
+                    + 0.5 * fR_now * (
+                        upper_coeff * (e_now[ip1] - e_now[i_mid])
+                        - lower_coeff * (e_now[i_mid] - e_now[im1])
+                    )
+                )
+            elif stage == 1:
+                rhs[i_mid] = e_now[i_mid] + half_heat * source_inner
+            else:
+                rhs[i_mid] = mid[i_mid] + half_heat * source_inner
 
-        S_now_inner = source_inner * (fR_now * heat_vals[time_index])
-        S_next_inner = source_inner * (fR_next * heat_vals[time_index + 1])
-        rhs[i_mid] = (
-            e_now[i_mid]
-            + dy
-            * (
-                (1.0 - implicit_weight) * S_now_inner
-                + implicit_weight * S_next_inner
-            )
-            + (1.0 - implicit_weight)
-            * fR_now
-            * (
-                upper_coeff * (e_now[ip1] - e_now[i_mid])
-                - lower_coeff * (e_now[i_mid] - e_now[im1])
-            )
-        )
-        rhs[0] = 0.0
-        rhs[Nx] = 0.0
-
-        thomas_algorithm(a, b_diag, c_up, rhs, c_prime, d_prime, e_next)
+            target = mid if stage == 1 else e_next
+            thomas_algorithm(a, b_diag, c_up, rhs, c_prime, d_prime, target)
+            if stage == 0 and np.min(e_next) >= 0.0:
+                break
         L_bol_out[time_index] = Lfac * (e_next[Nx - 1] - e_next[Nx])
         e_now, e_next = e_next, e_now
 

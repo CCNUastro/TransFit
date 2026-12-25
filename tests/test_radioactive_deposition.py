@@ -66,3 +66,28 @@ def test_radioactive_source_uses_full_chain_deposition(monkeypatch, model_name):
     assert expected[19] < 0.9  # Includes epochs when the Ni term remains important.
     if model_name == "nickel":
         assert sources[0][0] == sources[1][0]  # Fully trapped at t=0.
+
+
+@pytest.mark.parametrize("f", [0., 0.008, 0.05, 0.2, 1.])
+def test_magnetar_enclosed_mass_heating(f):
+    from transfit.models.magnetar import _heating_profile
+
+    x = np.linspace(1., 1.e4, 101)
+    mass = (x[-1]**3 - x[0]**3) / 3.
+    source = _heating_profile(x, f, mass)
+    power = source[1:-1] * x[1:-1]**2 * (x[1] - x[0]) / mass
+    assert power.sum() == pytest.approx(1., abs=1.e-14)
+    if f == 0.:
+        assert power[0] == pytest.approx(1.)
+    else:
+        faces = (x[1:-2] + x[2:-1]) / 2.
+        expected = np.minimum((faces**3 - 1.) / (3. * mass * f), 1.)
+        np.testing.assert_allclose(np.cumsum(power)[:-1], expected, atol=1.e-14)
+
+
+def test_magnetar_ni_mixed_mass_limit():
+    model = magnetar_ni.MagNiModel()
+    theta = (1., 1., 3., 1., .2, .2, .2, .1, .03, 4500.)
+    model.calculate_light_curve(theta)
+    with pytest.raises(ValueError, match="M_ni <="):
+        model.calculate_light_curve((*theta[:6], .19, *theta[7:]))

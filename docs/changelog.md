@@ -6,6 +6,12 @@
 
 ## v0.3
 
+### Model updates
+
+- Fixed heating normalization in Uniform Nickel and the magnetar models. Stabilized early Uniform Nickel cooling.
+- Magnetar models now use enclosed mass fractions for mixing. Fits fix `f_mag=0.8` by default.
+- CSM models optionally return `L_surface` with `include_surface=True`.
+
 ### New CSM+Ni and Ia-CSM light-curve models
 
 TransFit now computes light curves powered by both ⁵⁶Ni radioactive decay and the interaction of supernova ejecta with circumstellar material (CSM).

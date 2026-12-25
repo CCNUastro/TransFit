@@ -7,7 +7,7 @@ CANONICAL_CSM = "csm"
 CANONICAL_CSM_NI = "csm+ni"
 CANONICAL_IA_CSM = "ia_csm"
 CSM_NI_MODELS = {CANONICAL_CSM_NI, CANONICAL_IA_CSM}
-MASS_COORDINATE_NI_MODELS = {CANONICAL_NICKEL, *CSM_NI_MODELS}
+MASS_COORDINATE_NI_MODELS = {CANONICAL_NICKEL, CANONICAL_MAGNETAR_NI, *CSM_NI_MODELS}
 
 NICKEL_ALIASES = {"ni", "nickel"}
 
@@ -57,9 +57,9 @@ def forward_param_defaults(model: str) -> dict[str, float]:
             "n": 10.0,
         }
     if m == CANONICAL_MAGNETAR:
-        return {"E_Th_in": 0.0, "R_0": 1.0, "f_mag": 0.2}
+        return {"E_Th_in": 0.0, "R_0": 1.0, "f_mag": 0.8}
     if m == CANONICAL_MAGNETAR_NI:
-        return {"f_mag": 0.2}
+        return {"f_mag": 0.8}
     if m == CANONICAL_CSM:
         return {"s": 2.0, "n": 10.0, "delta": 0.0, "T_floor": 5000.0}
     if m in CSM_NI_MODELS:

@@ -124,3 +124,35 @@ def test_heat_stays_in_diffusion_through_shock_exit(model):
     np.testing.assert_array_equal(d["L_bol_diffusion"][i:], d["L_surface"][i:])
     public = tf.lightcurve_bol(model=model, params=params, z=0., t_max_days=200.)
     np.testing.assert_array_equal(public.Lbol, expected)
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_optional_surface_luminosity(model, monkeypatch):
+    args = dict(model=model, params=parameters(model), z=.02)
+    default = tf.lightcurve_bol(**args)
+    assert not hasattr(default, "L_surface")
+    engine = api._get_engine(model)
+    solve = engine.calculate_light_curve
+    states = []
+
+    def capture(*args, **kwargs):
+        state = solve(*args, **kwargs)
+        states.append(state)
+        return state
+
+    monkeypatch.setattr(engine, "calculate_light_curve", capture)
+    lc = tf.lightcurve_bol(**args, include_surface=True)
+    assert isinstance(lc, tf.BolometricLC)
+    assert len(states) == 1
+    for field, values in vars(default).items():
+        np.testing.assert_array_equal(getattr(lc, field), values)
+    np.testing.assert_array_equal(lc.L_surface, states[0]["L_surface"])
+    assert lc.L_surface.shape == lc.t_days.shape
+    assert np.any(lc.L_surface != lc.Lbol)
+    end = states[0]["shock_end_index"]
+    np.testing.assert_array_equal(lc.L_surface[end:], lc.Lbol[end:])
+
+
+def test_surface_only_available_for_csm():
+    with pytest.raises(ValueError, match="include_surface"):
+        tf.lightcurve_bol(model="nickel", include_surface=True)

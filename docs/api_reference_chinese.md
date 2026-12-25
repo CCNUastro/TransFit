@@ -53,7 +53,7 @@ rest-frame time 中求解，并在 API 边界转换回 observer frame。
 | `E_Th_in` | 初始热能，10^49 erg |
 | `P_ms` | 磁星自转周期，ms |
 | `B14` | 磁星偶极磁场，10^14 G |
-| `f_mag` | 磁星加热混合位置，无量纲 |
+| `f_mag` | 磁星加热区内的抛射物质量占比 |
 | `R_0` | 初始半径，R☉ |
 | `kappa` | optical opacity，cm^2 g^-1 |
 | `kappa_gamma` | gamma-ray opacity，cm^2 g^-1 |
@@ -67,9 +67,9 @@ rest-frame time 中求解，并在 API 边界转换回 observer frame。
 | `v_ej` | 抛射物速度，10^9 cm s^-1 |
 | `P_ms` | 磁星自转周期，ms |
 | `B14` | 磁星偶极磁场，10^14 G |
-| `f_mag` | 磁星加热混合位置，无量纲 |
+| `f_mag` | 磁星加热区内的抛射物质量占比 |
 | `M_ni` | 镍质量，M☉ |
-| `f_ni` | 镍混合位置，无量纲 |
+| `f_ni` | Ni 混合区内的抛射物质量占比，须满足 `M_ni <= f_ni * M_ej` |
 | `kappa` | optical opacity，cm^2 g^-1 |
 | `kappa_gamma` | gamma-ray opacity，cm^2 g^-1 |
 | `T_floor` | 温度下限，K |
@@ -99,10 +99,13 @@ t_eval = t_obs + t_shift
 
 因此 `t_shift > 0` 表示模型起点早于用户数据的观测零点。
 
+这两个磁星模型采用均匀密度。旧版半径比例 `q >= 1e-4` 可按
+`f = (q**3 - 1e-12)/(1 - 1e-12)` 换算为包围质量比例，适用于磁星加热区和 Ni 混合区。
+
 对于 `magnetar` 和 `magnetar_ni`，`f_mag` 属于公开参数结构，但拟合时如果省略，
-会默认固定为 `0.2`。如果需要拟合它，需要显式给先验，例如
+会默认固定为 `0.8`。如果需要拟合它，需要显式给先验，例如
 `priors={"f_mag": (0.05, 0.5)}`。正向模型的 `params` 省略 `f_mag` 时也会使用
-`0.2`。
+`0.8`。
 
 ## 数据容器
 
@@ -379,7 +382,7 @@ res = tf.fit_multiband(
 范围 1000--10000 K 参与采样；如果想固定为 4500 K 等具体值，就放入 `fixed`。正向计算的
 `params` 省略 `T_floor` 时使用 4500 K。`magnetar` 和
 `magnetar_ni` 中的 `f_mag` 如果用户没有显式给
-先验，默认固定为 `0.2`；如果需要拟合它，需要给出
+先验，默认固定为 `0.8`；如果需要拟合它，需要给出
 `priors={"f_mag": (...)}`，并且不要同时在 `fixed` 中固定它。
 
 ### `sigma_int`
@@ -542,6 +545,16 @@ $100 R_\odot$，含 Ni 模型通过 `R_csm_in` 指定。
 `L_ni_direct` 始终为零。
 网格能量守恒检查使用外边界光度 `L_surface`。局部光球光度的时间积分
 可能与网格外边界的累计逃逸能量不同。后者按 `dE_escaped` 累加，包含隐式半步的贡献。
+
+高级用法适用于 `csm`、`csm+ni` 和 `ia_csm`。
+
+```python
+lc = tf.lightcurve_bol(model="ia_csm", params=params, z=z, include_surface=True)
+t_days, Lbol, L_surface = lc.t_days, lc.Lbol, lc.L_surface
+```
+
+默认结果不含 `L_surface`。开启后，该数组给出与 `Lbol` 逐点对应的外边界瞬时光度
+（erg/s），时间为观测者系天数。这个选项不改变 `Lbol`、光谱能量分布或拟合。
 
 基准网格有 100 个两端加密的径向有限体积单元，另有两个边界值。1000 个时间步
 在有冷却时分给相互作用和冷却各一半，额外的光球穿越点计入 `extra_steps`。

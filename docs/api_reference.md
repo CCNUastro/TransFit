@@ -57,7 +57,7 @@ inspect their parameters with `model_param_names(model)`. See the
 | `E_Th_in` | initial thermal energy, $10^{49}\,{\rm erg}$ |
 | `P_ms` | magnetar spin period, ms |
 | `B14` | magnetar dipole field, $10^{14}\,{\rm G}$ |
-| `f_mag` | magnetar heating mixing coordinate, dimensionless |
+| `f_mag` | fraction of ejecta mass enclosed by the magnetar heating radius |
 | `R_0` | initial radius, $R_\odot$ |
 | `kappa` | optical opacity, ${\rm cm^2\,g^{-1}}$ |
 | `kappa_gamma` | gamma-ray opacity, ${\rm cm^2\,g^{-1}}$ |
@@ -71,9 +71,9 @@ inspect their parameters with `model_param_names(model)`. See the
 | `v_ej` | ejecta velocity, $10^9\,{\rm cm\,s^{-1}}$ |
 | `P_ms` | magnetar spin period, ms |
 | `B14` | magnetar dipole field, $10^{14}\,{\rm G}$ |
-| `f_mag` | magnetar heating mixing coordinate, dimensionless |
+| `f_mag` | fraction of ejecta mass enclosed by the magnetar heating radius |
 | `M_ni` | nickel mass, $M_\odot$ |
-| `f_ni` | nickel mixing coordinate, dimensionless |
+| `f_ni` | fraction of ejecta mass enclosed by the Ni mixing radius, with `M_ni <= f_ni * M_ej` |
 | `kappa` | optical opacity, ${\rm cm^2\,g^{-1}}$ |
 | `kappa_gamma` | gamma-ray opacity, ${\rm cm^2\,g^{-1}}$ |
 | `T_floor` | temperature floor, K |
@@ -104,10 +104,14 @@ t_eval = t_obs + t_shift
 A positive `t_shift` means that the model start is earlier than the user's
 observational zero point.
 
+For uniform ejecta, convert an old radius fraction `q` to an enclosed mass
+fraction using `f = (q**3 - 1e-12)/(1 - 1e-12)` for `q >= 1e-4`.
+This applies to both magnetar heating and Ni mixing in these models.
+
 For `magnetar` and `magnetar_ni`, `f_mag` is part of the public parameter
-schema but defaults to a fixed value of `0.2` in fitting when omitted. To fit it,
+schema but defaults to a fixed value of `0.8` in fitting when omitted. To fit it,
 pass an explicit prior such as `priors={"f_mag": (0.05, 0.5)}`. Forward-model
-helpers also use `f_mag=0.2` when it is not provided in `params`.
+helpers also use `f_mag=0.8` when it is not provided in `params`.
 
 ## Data Containers
 
@@ -406,7 +410,7 @@ follows the general fitting rule: if it is omitted from both `fixed` and
 `priors`, it is sampled from the default range 1000--10000 K; put it in
 `fixed` when a specific value such as 4500 K should be held constant. Forward-
 model helpers use 4500 K when `T_floor` is omitted from `params`. In `magnetar`
-and `magnetar_ni`, `f_mag` defaults to a fixed value of `0.2` unless the user
+and `magnetar_ni`, `f_mag` defaults to a fixed value of `0.8` unless the user
 supplies an explicit prior for `f_mag` and does not also fix it.
 
 ### `sigma_int`
@@ -587,6 +591,17 @@ comoving deposition position, so `L_ni_direct` remains zero.
 The time integral of the local photospheric flux can differ from the
 energy crossing that boundary. Sum `dE_escaped` for the latter, including
 any implicit half steps.
+
+Advanced usage for `csm`, `csm+ni` and `ia_csm`
+
+```python
+lc = tf.lightcurve_bol(model="ia_csm", params=params, z=z, include_surface=True)
+t_days, Lbol, L_surface = lc.t_days, lc.Lbol, lc.L_surface
+```
+
+The optional `L_surface` array gives the instantaneous outer-boundary luminosity
+in erg/s at the same observer-frame times as `Lbol`. The default result omits
+this field. The option leaves `Lbol`, the SED and fitting unchanged.
 
 The baseline uses 100 finite volumes clustered toward both edges plus two
 boundary values. With cooling, the 1000 steps split evenly between interaction

@@ -6,6 +6,12 @@
 
 ## v0.3
 
+### 模型更新
+
+- 修正均匀密度 Nickel 和磁星模型的加热归一化，抑制均匀密度 Nickel 早期冷却振荡。
+- 磁星模型改用包围质量比例，拟合默认固定 `f_mag=0.8`。
+- CSM 模型可通过 `include_surface=True` 查看外边界光度 `L_surface`。
+
 ### 新增 CSM+Ni 和 Ia-CSM 光变模型
 
 TransFit 现在可以同时计算 ⁵⁶Ni 放射性衰变与抛射物撞击星周物质（CSM）产生的光变。

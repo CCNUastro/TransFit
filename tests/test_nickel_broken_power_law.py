@@ -18,6 +18,7 @@ from transfit.models.nickel import (
     _eta_q,
     _finite_volume_q_cell_profiles,
     _finite_profile_scales,
+    _legacy_uniform_ni_source_profile,
     _photospheric_cell_geometry,
     _photospheric_transport_coefficients,
     _q_photosphere_radius,
@@ -709,6 +710,27 @@ def test_physical_photosphere_obeys_stefan_boltzmann_without_floor(
     )
 
 
+@pytest.mark.parametrize("f_ni", [0.000001, 0.05, 0.8, 1.0])
+def test_uniform_source_conserves_mixed_mass(f_ni):
+    x = np.linspace(1., 1.e4, 101)
+    cutoff = np.cbrt(x[0]**3 + f_ni * (x[-1]**3 - x[0]**3))
+    source = _legacy_uniform_ni_source_profile(x, cutoff, 0.5)
+    weights = x[1:-1]**2 * (x[1] - x[0])
+    expected = 0.5 * f_ni * (x[-1]**3 - x[0]**3) / 3.
+    assert np.dot(weights, source[1:-1]) == pytest.approx(expected, rel=1.e-14)
+
+
+def test_uniform_stiff_cooling_stays_positive():
+    theta = (0.1, 1., 10., 0.001, 500., 0.8, 0.01, 0.03, 5000.)
+    model = NickelModel()
+    base = model.calculate_transport(theta, Nx=100, Ny=1000)
+    fine = model.calculate_transport(theta, Nx=200, Ny=2000)
+    for state in (base, fine):
+        assert np.all(np.isfinite(state.Lbol) & (state.Lbol > 0.))
+    # The old CN solution reached its negative minimum at day 3.
+    assert base.Lbol[19] == pytest.approx(fine.Lbol[39], rel=0.02)
+
+
 def test_uniform_outer_boundary_regression():
     state = NickelModel().calculate_transport(
         PARAMS,
@@ -728,17 +750,17 @@ def test_uniform_outer_boundary_regression():
     np.testing.assert_allclose(
         state.Lbol[sample],
         [
-            4.251858603503674e41,
-            1.8911205719718333e41,
-            2.8654056242033364e41,
-            1.2153597460957182e42,
+            4.0997699361061835e41,
+            1.8705636100624465e41,
+            2.8658811903430836e41,
+            1.2160963650762636e42,
         ],
         rtol=3.0e-15,
         atol=0.0,
     )
     np.testing.assert_allclose(
         state.Tph[sample],
-        [19517.924591761748, 7531.442397277101, 4500.0, 4500.0],
+        [19340.994613284227, 7510.891259079318, 4500.0, 4500.0],
         rtol=3.0e-15,
         atol=0.0,
     )
@@ -747,8 +769,8 @@ def test_uniform_outer_boundary_regression():
         [
             6.412296018535892e13,
             2.872068009267946e14,
-            9.902832987701920e14,
-            2.0394770574129868e15,
+            9.903654731162631e14,
+            2.0400950184526145e15,
         ],
         rtol=3.0e-15,
         atol=0.0,

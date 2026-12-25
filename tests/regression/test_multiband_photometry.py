@@ -128,10 +128,11 @@ def test_public_nickel_and_magnetar_use_canonical_full_parameter_sets():
     assert tf.model_param_names("csm", include_t_shift=True)[-1] == "t_shift"
 
 
-def test_magnetar_f_mag_defaults_to_fixed_unless_prior_is_given(monkeypatch):
+@pytest.mark.parametrize("model", ["magnetar", "magnetar_ni"])
+def test_magnetar_f_mag_defaults_to_fixed_unless_prior_is_given(monkeypatch, model):
     def fake_default_sampler(*, sampler, lnprob, prior, sampler_kwargs):
         assert "f_mag" not in prior.param_names
-        assert lnprob.fixed["f_mag"] == pytest.approx(0.2)
+        assert lnprob.fixed["f_mag"] == pytest.approx(0.8)
         sample = np.empty(0, dtype=float)
         return sample.reshape(1, 0), np.array([0.0], float), {}, "fake"
 
@@ -153,8 +154,11 @@ def test_magnetar_f_mag_defaults_to_fixed_unless_prior_is_given(monkeypatch):
         "kappa_gamma": 0.03,
         "t_shift": 0.0,
     }
-    res = tf.fit_bol(data=data, model="magnetar", fixed=fixed)
-    assert res.fixed["f_mag"] == pytest.approx(0.2)
+    if model == "magnetar_ni":
+        del fixed["E_Th_in"], fixed["R_0"]
+        fixed.update(M_ni=0.1, f_ni=0.5)
+    res = tf.fit_bol(data=data, model=model, fixed=fixed)
+    assert res.fixed["f_mag"] == pytest.approx(0.8)
     assert "f_mag" not in res.param_names
 
     def fake_prior_sampler(*, sampler, lnprob, prior, sampler_kwargs):
@@ -165,7 +169,7 @@ def test_magnetar_f_mag_defaults_to_fixed_unless_prior_is_given(monkeypatch):
     monkeypatch.setattr(api, "_run_sampler", fake_prior_sampler)
     res = tf.fit_bol(
         data=data,
-        model="magnetar",
+        model=model,
         fixed=fixed,
         priors={"f_mag": (0.1, 0.5)},
     )
@@ -405,11 +409,10 @@ def test_physical_constraints_reject_ni_mass_larger_than_ejecta():
         {"M_ej": 1.0, "M_ni": 0.2, "f_ni": 0.2},
         model="nickel",
     ) == pytest.approx(0.0)
-    # This new constraint is specific to the nickel mass-coordinate model.
     assert _physical_constraints_lnprior(
         {"M_ej": 1.0, "M_ni": 0.3, "f_ni": 0.2},
         model="magnetar_ni",
-    ) == pytest.approx(0.0)
+    ) == -np.inf
     assert _physical_constraints_lnprior({"kappa": -0.1}) == -np.inf
     assert _physical_constraints_lnprior({"kappa_gamma": 0.0}) == -np.inf
     assert _physical_constraints_lnprior({"f_ni": 1.1}) == -np.inf

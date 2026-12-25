@@ -13,6 +13,29 @@ from transfit.constants import (
 )
 
 
+def _heating_profile(x, mass_fraction, mass_integral):
+    """Distribute unit power uniformly over the innermost mass fraction."""
+    inner = x[1:-1]
+    if inner.size == 0:
+        raise ValueError("Heating requires Nx >= 2.")
+    # The two boundary nodes impose flux conditions and cannot store heat.
+    # Assign their half cells to the nearest interior node.
+    edges = np.r_[x[0], 0.5 * (inner[:-1] + inner[1:]), x[-1]]
+    if mass_fraction == 0.0:
+        # Point-source limit at zero mixing radius.
+        fractions = np.zeros_like(inner)
+        fractions[0] = 1.0
+    else:
+        # Uniform density: enclosed mass is proportional to x**3 - x_min**3.
+        enclosed = (edges**3 - x[0]**3) / (x[-1]**3 - x[0]**3)
+        fractions = np.diff(np.minimum(enclosed, mass_fraction)) / mass_fraction
+
+    # The diffusion stencil conserves the x_i**2 * dx weighted sum.
+    profile = np.zeros_like(x)
+    profile[1:-1] = mass_integral * fractions / (inner**2 * (x[1] - x[0]))
+    return profile
+
+
 @numba.njit(fastmath=True, cache=True)
 def thomas_algorithm(a, b, c_up, d, c_prime, d_prime, x_out):
     n = len(d)
@@ -98,13 +121,13 @@ class MagnetarModel:
 
     Backward compatibility:
     - the previous full form without f_mag is still accepted and mapped to
-      f_mag=0.2.
+      f_mag=0.8.
     - the old shorter pure-magnetar form
       (M_ej, v_ej, P_ms, B14, kappa0, kappa_gamma, T_floor)
-      is still accepted and mapped to E_Th_in=0, f_mag=0.2, R_0=1.
+      is still accepted and mapped to E_Th_in=0, f_mag=0.8, R_0=1.
     """
 
-    _warmup_theta = (10.0, 1.0, 1.0, 3.0, 1.0, 0.2, 100.0, 0.2, 0.03, 4000.0)
+    _warmup_theta = (10.0, 1.0, 1.0, 3.0, 1.0, 0.8, 100.0, 0.2, 0.03, 4000.0)
     _warmup_kwargs = {"Nx": 10, "Ny": 20}
 
     def __init__(self, *, warmup: bool = False):
@@ -128,11 +151,11 @@ class MagnetarModel:
             (M_ej, v_ej, E_Th_in, P_ms, B14, f_mag, R_max_in, kappa0, kappa_gamma, T_floor) = theta
         elif len(theta) == 9:
             (M_ej, v_ej, E_Th_in, P_ms, B14, R_max_in, kappa0, kappa_gamma, T_floor) = theta
-            f_mag = 0.2
+            f_mag = 0.8
         elif len(theta) == 7:
             (M_ej, v_ej, P_ms, B14, kappa0, kappa_gamma, T_floor) = theta
             E_Th_in = 0.0
-            f_mag = 0.2
+            f_mag = 0.8
             R_max_in = 1.0
         else:
             raise ValueError(
@@ -151,7 +174,6 @@ class MagnetarModel:
         v_ej = float(v_ej) * 1e9
 
         x_min, x_max = 1.0, 1.0e4
-        x_heat = np.clip(f_mag * x_max, x_min, x_max)
 
         E_K = 0.5 * M_ej * v_ej * v_ej
         I_M = (x_max**3 - x_min**3) / 3.0
@@ -182,13 +204,6 @@ class MagnetarModel:
         L0 = (4.0 * pi * R_min_in * c * u0) / (3.0 * kappa0 * rho_in)
         e0_coeff = E_Th_in / (2.0 * pi * u0 * x_max**2 * R_min_in**3)
 
-        if x_heat <= x_min + 1e-14:
-            xi0 = 0.0
-        else:
-            denom_heat = (x_heat**3 - x_min**3) / 3.0
-            xi0 = I_M / denom_heat
-        xi0 = max(xi0, 0.0)
-
         Nx, Ny = int(Nx), int(Ny)
         x_vals = np.linspace(x_min, x_max, Nx + 1)
         dx = (x_max - x_min) / Nx
@@ -210,10 +225,7 @@ class MagnetarModel:
         dep[mask] = 1.0 - np.exp(-(t_gamma / t_phys[mask])**2)
         heat = dep / (1.0 + t_phys / t_p)**2
 
-        xi_vals = np.zeros_like(x_vals)
-        if x_heat > x_min:
-            mask_heat = (x_vals >= x_min) & (x_vals <= x_heat)
-            xi_vals[mask_heat] = xi0
+        xi_vals = _heating_profile(x_vals, f_mag, I_M)
 
         i_mid = slice(1, Nx)
         im1 = slice(0, Nx - 1)

@@ -240,6 +240,12 @@ class BolometricLC:
 
 
 @dataclass(frozen=True)
+class BolometricLCWithSurface(BolometricLC):
+    """CSM light curve with the instantaneous outer-boundary luminosity in erg/s."""
+    L_surface: np.ndarray
+
+
+@dataclass(frozen=True)
 class MultiBandLC:
     t_days: np.ndarray
     bands: List[str]
@@ -637,13 +643,16 @@ def _solve_state(
             values["eps_sh"],
             values["T_floor"],
         )
-    t_s, Lbol, Teff, Rph = engine.calculate_light_curve(
+    result = engine.calculate_light_curve(
         engine_vector,
         Nx=Nx,
         Ny=Ny,
         t_max_days=t_max_days_rest,
         **solver_options,
     )
+    if solver_options.get("return_full"):
+        return result
+    t_s, Lbol, Teff, Rph = result
     return t_s, Lbol, Teff, Rph, None
 
 
@@ -971,14 +980,21 @@ def lightcurve_bol(
     z: Optional[float] = None,
     t_max_days: float = 150.0,
     solver_kwargs: Optional[Dict[str, Any]] = None,
+    include_surface: bool = False,
 ) -> BolometricLC:
     """
     Return a bolometric light curve on an observer-frame time grid.
 
     User-facing time arguments are observer-frame days.
     Internal model evolution is solved in rest-frame time.
+    For CSM models, include_surface=True adds L_surface (erg/s) on the
+    same grid without changing Lbol or the photospheric quantities.
     """
     model = canonical_model_name(model, warn_legacy=True)
+    if not isinstance(include_surface, (bool, np.bool_)):
+        raise TypeError("include_surface must be a boolean.")
+    if include_surface and model not in _CSM_MODELS:
+        raise ValueError("include_surface=True requires csm, csm+ni or ia_csm.")
     ctx = _context_from_forward_inputs(
         z=z,
         distance_modulus=None,
@@ -993,9 +1009,17 @@ def lightcurve_bol(
     model_vector = _resolve_forward_params(model, params=params, allow_missing_tfloor=True)
     solver = _resolve_solver_kwargs(solver_kwargs, model=model)
     z = ctx.distance.get_z()
-    t_s, Lbol, Teff, Rph, transport = _solve_state(
+    if include_surface:
+        solver["return_full"] = True
+    state = _solve_state(
         engine, model_vector, **solver, t_max_days_obs=t_max_days, z=z
     )
+    if include_surface:
+        t_s, Lbol = state["t_s"], state["L_bol"]
+        Teff, Rph = state["T_eff"], state["R_ph"]
+        transport = None
+    else:
+        t_s, Lbol, Teff, Rph, transport = state
     photosphere_valid = (
         np.asarray(transport.photosphere_valid, bool)
         if transport is not None
@@ -1012,7 +1036,7 @@ def lightcurve_bol(
     else:
         Lphotospheric = np.asarray(Lbol, float).copy()
         Ldirect = np.zeros(np.asarray(Lbol).shape, dtype=float)
-    return BolometricLC(
+    fields = dict(
         t_days=np.asarray(t_days, float),
         Lbol=np.asarray(Lbol, float),
         Teff=np.asarray(Teff, float),
@@ -1021,6 +1045,9 @@ def lightcurve_bol(
         Ldirect=Ldirect,
         photosphere_valid=photosphere_valid,
     )
+    if include_surface:
+        return BolometricLCWithSurface(**fields, L_surface=state["L_surface"])
+    return BolometricLC(**fields)
 
 
 def predict_bol(
@@ -1280,8 +1307,8 @@ def predict_multiband(
 _DEFAULT_FIXED_MODEL_PARAMS = {
     "nickel": {"delta": 0.0, "n": 10.0},
     "csm": {"n": 10.0, "delta": 0.0},
-    "magnetar": {"f_mag": 0.2},
-    "magnetar_ni": {"f_mag": 0.2},
+    "magnetar": {"f_mag": 0.8},
+    "magnetar_ni": {"f_mag": 0.8},
     **{model: {"n": 10.0, "delta": 0.0, "eps_rs": 0.0} for model in CSM_NI_MODELS},
 }
 
