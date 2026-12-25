@@ -119,6 +119,8 @@ lc_equiv = tf.lightcurve_bol(
 
 [View the full parameter settings and the CSM, CSM+Ni and Ia-CSM parameter sweeps](csm_parameter_sweeps.md)
 
+**Jupyter tutorial** · [Fit the bolometric light curve of SN 2022erq with Ia-CSM](../examples/tutorial_sn2022erq.ipynb)
+
 ### Upper limits in multi-band fitting
 
 - `MultiBandData` now accepts row-aligned `is_upper_limit` and
@@ -226,8 +228,6 @@ data = tf.MultiBandData(
 Fit metadata records the number of detections, limits using measured errors,
 limits using explicit `n`-sigma values, and limits using the default 5-sigma
 interpretation.
-
-**Jupyter tutorial** · [Fit the bolometric light curve of SN 2022erq with Ia-CSM](../examples/tutorial_sn2022erq.ipynb)
 
 ## v0.2
 
