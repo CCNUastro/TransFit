@@ -351,7 +351,9 @@ filters = {
 
 `nu_eff_hz` remains accepted for backward compatibility, but new user-facing
 examples should prefer `lambda_eff_A`. Full bandpass throughput integration is
-not implemented yet.
+not implemented yet. Note that simply evalutating the SED at the pivot can
+result in biased magnitudes, especially for strongly-slanted UV spectra or
+filters with red leaks.
 
 `predict_bol` and `predict_multiband` evaluate the same models at
 user-supplied observer-frame times. `interp_fill` may be `"nan"`, `"raise"`,
